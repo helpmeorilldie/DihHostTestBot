@@ -2,3 +2,4 @@ python-telegram-bot
 colorama
 requests
 Flask
+requests[socks]
