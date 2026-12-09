@@ -2600,343 +2600,340 @@ if qrcode is None:
     print(f"{spy28}[!] qrcode missing (pip install \"qrcode[pil]\") - users will only see the UPI id{reset}")
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-#  CHECKER — direct only, self-configuring
-#  Endpoint + reCAPTCHA sitekey are read from the live page on boot, the
-#  captcha solver accepts every response shape Google uses, and a probe is
-#  printed to the console so the real reply is visible.
-# ═══════════════════════════════════════════════════════════════════════════
-import re as _re2
+# =====================================================================
+# CHECKER — direct, v3 captcha, real /api/custom contract
+# =====================================================================
+import re, json, time, random, string, threading
 
-HI2_BASE = 'https://hi2.in'
-API_URL_DEFAULT = 'https://hi2.in/api/custom'
-MIN_GAP = float(os.getenv('MIN_GAP', '0.8'))
-MAX_TRIES = 5
-BULK_WORKERS = 3
-HI2_DEBUG = 'hi2_debug.log'
-REDISCOVER_AFTER = 10
+HI2_BASE   = "https://hi2.in"
+HI2_URL    = HI2_BASE + "/api/custom"
+HI2_CONFIG = HI2_BASE + "/api/config"
+HI2_NEW    = HI2_BASE + "/api/new"
 
-_CFG = {'api': API_URL_DEFAULT, 'key': RECAPTCHA_SITEKEY, 'ts': 0.0}
-_RL = threading.Lock()
-_LAST_REQ = [0.0]
-_BLOCK_UNTIL = [0.0]
-_SAMPLES = [0]
-_RECENT = [0, 0]      # [total, frees]
-_MISS = [0]
+RECAPTCHA_SITEKEY = "6LfEUPkgAAAAAKTgbMoewQkWBEQhO2VPL4QviKct"
+RECAPTCHA_CO      = "aHR0cHM6Ly9oaTIuaW46NDQz"      # b64 of https://hi2.in:443
+RECAPTCHA_V       = "XrIDux0s7SoNe6_IHkjGC92W"
+RECAPTCHA_ANCHOR  = "https://www.google.com/recaptcha/api2/anchor"
+RECAPTCHA_RELOAD  = "https://www.google.com/recaptcha/api2/reload"
 
-TAKEN_WORDS = ('already taken', 'already in use', 'already exists', 'already used', 'is taken',
-               'not available', 'is unavailable', 'name is used', 'username is used',
-               'email exists', 'is already registered', 'taken', 'not free', 'occupied')
-FREE_WORDS = ('not taken', 'is available', 'available', 'is free', 'not registered',
-              'does not exist', 'not found', 'is unused')
-BLOCK_WORDS = ('captcha', 'recaptcha', 'too many', 'rate limit', 'ratelimit', 'limit exceeded',
-               'forbidden', 'blocked', 'access denied', 'cloudflare', 'try again', 'temporarily',
-               'denied', 'robot', 'suspicious', 'just a moment', '<html', '<!doctype')
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+RES_AVAILABLE = "not_taken"   # set to "free" if your run_bot compares against "free"
+RES_TAKEN     = "taken"
+RES_UNKNOWN   = "unknown"
+
+MIN_GAP       = 0.9
+BULK_WORKERS  = 3
+MAX_TRIES     = 4
+
+TAKEN_WORDS   = ("already", "taken", "exist", "in use", "used", "unavailable",
+                 "not available", "registered", "occupied", "duplicate", "not free")
+FREE_WORDS    = ("available", "is free", "success", "created", "valid", "ok")
+CAPTCHA_WORDS = ("captcha", "recaptcha", "token", "verification")
+BLOCK_WORDS   = ("rate", "limit", "too many", "busy", "blocked", "forbidden",
+                 "cloudflare", "just a moment", "challenge", "try again", "maintenance")
+
+_gap_lock     = threading.Lock()
+_log_lock     = threading.Lock()
+_last_start   = [0.0]
+_block_until  = [0.0]
+_captcha_fail = [0]
 
 
-# ── config discovery ───────────────────────────────────────────────────────
-def _grab(pat, text, flags=0):
-    m = _re2.search(pat, text or '', flags)
-    return m.group(1) if m else None
-
-
-def _discover(force=False):
-    if not force and time.time() - _CFG['ts'] < 1800:
-        return
-    _CFG['ts'] = time.time()
+def _log(msg):
+    line = "[%s] %s" % (time.strftime("%H:%M:%S"), msg)
     try:
-        s = build_session(seed_cookies=False)
-        s.headers['Sec-Fetch-Site'] = 'none'
-        s.headers['Sec-Fetch-Mode'] = 'navigate'
-        r = s.get(HI2_BASE + '/', timeout=20)
-        html = r.text or ''
-    except Exception as e:
-        print(f"{spy28}[!] discover: homepage unreachable ({e}){reset}")
-        return
-    if len(html) < 200:
-        print(f"{spy28}[!] discover: homepage looks empty ({len(html)} bytes){reset}")
-        return
-
-    key = _grab(r'(6L[a-zA-Z0-9_\-]{38})', html)
-    chunks = _re2.findall(r'src="(/_next/static/[^"]+\.js)"', html)
-    apis = set(_re2.findall(r'["\'](/(?:api|v1|v2)/[A-Za-z0-9_\-/]{2,40})["\']', html))
-    for c in chunks[:8]:
-        try:
-            js = s.get(HI2_BASE + c, timeout=20).text or ''
-        except Exception:
-            continue
-        key = key or _grab(r'(6L[a-zA-Z0-9_\-]{38})', js)
-        apis.update(_re2.findall(r'["\'](/(?:api|v1|v2)/[A-Za-z0-9_\-/]{2,40})["\']', js))
-
-    if key:
-        _CFG['key'] = key
-    pick = None
-    for cand in sorted(apis):
-        if 'custom' in cand or 'check' in cand or 'avail' in cand:
-            pick = cand
-            break
-    if pick:
-        _CFG['api'] = HI2_BASE + pick
-    print(f"{spy28}[i] discovered api={_CFG['api']} key={_CFG['key'][:14]}... "
-          f"({len(apis)} candidates){reset}")
-
-
-# ── captcha ────────────────────────────────────────────────────────────────
-def _grab_c_token(html):
-    for pat in (r'recaptcha-token"[^>]*value="([^"]+)"',
-                r'id="recaptcha-token"[^>]*value="([^"]+)"',
-                r'name="recaptcha-token"[^>]*value="([^"]+)"',
-                r'"c"\s*:\s*"([^"]{20,})"'):
-        v = _grab(pat, html)
-        if v:
-            return v
-    return None
-
-
-def _grab_c_answer(txt):
-    for pat in (r'"resp",\s*"([^"]+)"', r'"rresp",\s*"([^"]+)"', r'rresp":"([^"]+)"',
-                r'"resp":"([^"]+)"'):
-        v = _grab(pat, txt)
-        if v and v != 'null':
-            return v
-    return None
-
-
-def solve_captcha(session):
-    key = _CFG['key']
-    for anchor in ('https://www.google.com/recaptcha/api2/anchor',
-                   'https://www.google.com/recaptcha/enterprise/anchor'):
-        try:
-            u = f"{anchor}?ar=1&k={key}&co={RECAPTCHA_CO}&hl=en&v={RECAPTCHA_V}&size=invisible"
-            r = session.get(u, timeout=15, headers={_F: random.choice(USER_AGENTS), _K: _b})
-            tok = _grab_c_token(r.text or '')
-            if not tok:
-                continue
-            data = (f"v={RECAPTCHA_V}&reason=q&c={tok}&k={key}&co={RECAPTCHA_CO}"
-                    f"&hl=en&size=invisible")
-            h = {_F: random.choice(USER_AGENTS), _K: u, _c: _e, _d: 'https://www.google.com'}
-            for reload_ep in ('https://www.google.com/recaptcha/enterprise/reload',
-                              'https://www.google.com/recaptcha/api2/reload'):
-                try:
-                    r2 = session.post(reload_ep, data=data, headers=h, timeout=15)
-                    ans = _grab_c_answer(r2.text or '')
-                    if ans:
-                        return ans
-                except Exception:
-                    continue
-        except Exception:
-            continue
-    return None
-
-
-# ── plumbing ───────────────────────────────────────────────────────────────
-def _throttle():
-    while True:
-        with _RL:
-            now = time.time()
-            if now >= _BLOCK_UNTIL[0] and now >= _LAST_REQ[0] + MIN_GAP:
-                _LAST_REQ[0] = now
-                return
-            wait = max(_BLOCK_UNTIL[0], _LAST_REQ[0] + MIN_GAP) - now
-        time.sleep(min(max(wait, 0.05), 5))
-
-
-def _hi2_headers(ua):
-    return {'User-Agent': ua,
-            'Accept': 'application/json, text/plain, */*',
-            'Accept-Language': 'en-US,en;q=0.5',
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'X-Requested-With': 'XMLHttpRequest',
-            'Authorization': 'Basic bnVsbA==',
-            'Origin': HI2_BASE, 'Referer': HI2_BASE + '/'}
-
-
-def _dump(why, r):
+        print(line, flush=True)
+    except Exception:
+        pass
     try:
-        if os.path.exists(HI2_DEBUG) and os.path.getsize(HI2_DEBUG) > 2_000_000:
-            os.replace(HI2_DEBUG, HI2_DEBUG + '.1')
-        with open(HI2_DEBUG, 'a', encoding='utf-8') as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {why} api={_CFG['api']} "
-                    f"status={getattr(r, 'status_code', '?')} "
-                    f"body={((getattr(r, 'text', '') or '')[:500])!r}\n")
+        with _log_lock:
+            with open("hi2_debug.log", "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
     except Exception:
         pass
 
 
-def _classify(r, prefix=''):
-    code = r.status_code
-    body = r.text or ''
-    low = body.lower()
-    if code in (403, 429) or code >= 500:
-        return 'blocked'
+def build_session():
+    s = requests.Session()
+    s.headers.update({
+        "User-Agent": UA,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Origin": HI2_BASE,
+        "Referer": HI2_BASE + "/",
+        "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Windows"',
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-origin",
+        "DNT": "1",
+    })
+    return s
+
+
+def _warm(s):
+    """Land on the homepage first so Cloudflare hands out its cookies."""
     try:
-        j = r.json()
+        s.get(HI2_BASE + "/", timeout=20, headers={
+            "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none", "Upgrade-Insecure-Requests": "1",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        })
+    except Exception as e:
+        _log("warm err %s" % e)
+
+
+def _discover_sitekey(s):
+    """Sitekey can rotate; read the live one if present."""
+    global RECAPTCHA_SITEKEY
+    try:
+        r = s.get(HI2_BASE + "/", timeout=20)
+        m = re.search(r"render=([A-Za-z0-9_\-]{35,45})", r.text or "")
+        if m and m.group(1) != RECAPTCHA_SITEKEY:
+            RECAPTCHA_SITEKEY = m.group(1)
+            _log("sitekey updated %s" % RECAPTCHA_SITEKEY)
     except Exception:
-        j = None
+        pass
+
+
+def _cb():
+    return "".join(random.choice(string.ascii_lowercase + string.digits) for _ in range(10))
+
+
+def solve_captcha(s, force_reload=False):
+    """v3 token: anchor first, reload as fallback."""
+    cb = _cb()
+    v  = RECAPTCHA_V
+    anchor_url = "%s?ar=1&k=%s&co=%s&hl=en&v=%s&size=invisible&cb=%s" % (
+        RECAPTCHA_ANCHOR, RECAPTCHA_SITEKEY, RECAPTCHA_CO, RECAPTCHA_V, cb)
+
+    if not force_reload:
+        try:
+            r = s.get(anchor_url, timeout=25, headers={
+                "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "cross-site", "Referer": HI2_BASE + "/",
+            })
+            html = r.text or ""
+            mv = (re.search(r'"v"\s*:\s*"([A-Za-z0-9_\-]{16,})"', html)
+                  or re.search(r"&v=([A-Za-z0-9_\-]{16,})", html)
+                  or re.search(r"v\s*=\s*'([A-Za-z0-9_\-]{16,})'", html))
+            if mv:
+                v = mv.group(1)
+            mt = re.search(r'id="recaptcha-token"[^>]*value="([^"]+)"', html)
+            if mt and mt.group(1):
+                return mt.group(1)
+            _log("anchor gave no token (%s)" % r.status_code)
+        except Exception as e:
+            _log("anchor err %s" % e)
+
+    for _ in range(2):
+        try:
+            r = s.post(RECAPTCHA_RELOAD,
+                       params={"k": RECAPTCHA_SITEKEY, "v": v, "co": RECAPTCHA_CO,
+                               "hl": "en", "size": "invisible", "reason": "q", "c": cb},
+                       data={"v": v, "reason": "q", "c": cb, "k": RECAPTCHA_SITEKEY,
+                             "co": RECAPTCHA_CO, "hl": "en", "size": "invisible"},
+                       timeout=25, headers={
+                           "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                           "X-Requested-With": "XMLHttpRequest",
+                           "Origin": "https://www.google.com",
+                           "Referer": anchor_url,
+                           "Sec-Fetch-Site": "cross-site",
+                       })
+            t = r.text or ""
+            m = (re.search(r'\["rresp","([^"]+)"', t)
+                 or re.search(r'"rresp"\s*,\s*"([^"]+)"', t))
+            if m and m.group(1):
+                return m.group(1)
+            _log("reload miss %s %r" % (r.status_code, t[:140]))
+        except Exception as e:
+            _log("reload err %s" % e)
+        time.sleep(0.7)
+    return None
+
+
+def _throttle():
+    with _gap_lock:
+        now  = time.time()
+        wait = max(_block_until[0], _last_start[0] + MIN_GAP) - now
+        if wait > 0:
+            time.sleep(min(wait, 12))
+        _last_start[0] = time.time()
+
+
+def _classify(status, body):
+    low = (body or "").lower()
+
+    if status in (401, 403, 429, 503) and not any(w in low for w in ("captcha", "email")):
+        return "block", body
+
+    j = None
+    try:
+        j = json.loads(body)
+    except Exception:
+        pass
 
     if isinstance(j, dict):
-        for k in ('prefix', 'username', 'name', 'email', 'address'):
-            v = j.get(k)
-            if isinstance(v, str) and v:
-                got = v.split('@')[0].lower().strip()
-                if got and prefix and got != prefix.lower().strip():
-                    return 'unknown'
-        for k in ('available', 'is_available', 'free', 'is_free'):
-            if isinstance(j.get(k), bool):
-                return 'not_taken' if j[k] else 'taken'
-        for k in ('taken', 'exists', 'registered', 'used', 'is_taken', 'is_registered'):
-            if isinstance(j.get(k), bool):
-                return 'taken' if j[k] else 'not_taken'
-        for k in ('error', 'success', 'ok'):
-            v = j.get(k)
-            if isinstance(v, bool):
-                if k == 'error':
-                    return 'taken' if v else 'not_taken'
-                return 'not_taken' if v else 'unknown'
-            if isinstance(v, str) and v.strip():
-                e = v.lower()
-                if any(w in e for w in TAKEN_WORDS):
-                    return 'taken'
-                if any(w in e for w in FREE_WORDS):
-                    return 'not_taken'
-                if any(w in e for w in ('captcha', 'token', 'too many', 'rate', 'limit', 'spam')):
-                    return 'blocked'
-                return 'unknown'
-        for k in ('message', 'msg', 'detail'):
-            v = j.get(k)
-            if isinstance(v, str) and v.strip():
-                e = v.lower()
-                if any(w in e for w in TAKEN_WORDS):
-                    return 'taken'
-                if any(w in e for w in FREE_WORDS):
-                    return 'not_taken'
-        if j:
-            return 'not_taken'
-        return 'unknown'
+        # success shape is literally {"email": "...", "expiry": ..., "hash": ...}
+        if j.get("email") and not j.get("error"):
+            return RES_AVAILABLE, str(j.get("email"))
 
-    if any(w in low for w in ('already taken', 'already in use', 'already exists', 'is taken')):
-        return 'taken'
+        for k in ("error", "detail", "message", "msg", "reason", "status"):
+            val = j.get(k)
+            if val:
+                t = str(val).lower()
+                if any(w in t for w in CAPTCHA_WORDS):
+                    return "captcha", t
+                if any(w in t for w in TAKEN_WORDS):
+                    return RES_TAKEN, t
+                if any(w in t for w in FREE_WORDS):
+                    return RES_AVAILABLE, t
+                if any(w in t for w in BLOCK_WORDS):
+                    return "block", t
+                return RES_UNKNOWN, t
+
+        for k, val in j.items():
+            if isinstance(val, bool):
+                kl = k.lower()
+                if kl in ("available", "is_available", "free", "is_free"):
+                    return (RES_AVAILABLE if val else RES_TAKEN), "%s=%s" % (k, val)
+                if kl in ("exists", "is_taken", "taken", "registered", "used"):
+                    return (RES_TAKEN if val else RES_AVAILABLE), "%s=%s" % (k, val)
+
+    if any(w in low for w in CAPTCHA_WORDS) and status >= 400:
+        return "captcha", body
+    if any(w in low for w in TAKEN_WORDS):
+        return RES_TAKEN, body
+    if status == 200 and any(w in low for w in FREE_WORDS):
+        return RES_AVAILABLE, body
     if any(w in low for w in BLOCK_WORDS):
-        return 'blocked'
-    if code == 200 and low.strip():
-        return 'unknown'
-    return 'unknown'
+        return "block", body
+    return RES_UNKNOWN, body
 
 
-def _once(prefix, domain, attempt):
+def _once(prefix, domain, s, force_reload=False):
+    tok = solve_captcha(s, force_reload=force_reload)
+    if not tok:
+        return "captcha", "no token"
     _throttle()
-    s = build_session(seed_cookies=(attempt % 2 == 0))
     try:
-        token = solve_captcha(s)
-        if not token:
-            return 'blocked'
-        payload = {'domain': domain, 'prefix': prefix, 'alias': prefix,
-                   'recaptcha': token, 'g-recaptcha-response': token}
-        r = s.post(_CFG['api'], headers=_hi2_headers(s.headers['User-Agent']),
-                   data=payload, timeout=20)
-        v = _classify(r, prefix)
-        if v in ('unknown', 'blocked'):
-            _dump(v, r)
-        elif v == 'not_taken' and _SAMPLES[0] < 5:
-            _SAMPLES[0] += 1
-            _dump('sample-free', r)
-        return v
-    except Exception:
-        return 'conn'
-    finally:
-        try:
-            s.close()
-        except Exception:
-            pass
+        r = s.post(HI2_URL,
+                   data={"domain": domain, "prefix": prefix, "recaptcha": tok},
+                   timeout=30,
+                   headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                            "X-Requested-With": "XMLHttpRequest"})
+    except Exception as e:
+        return "net", str(e)
+    body = (r.text or "")[:1500]
+    res, detail = _classify(r.status_code, body)
+    _log("%s@%s -> %s %s %r" % (prefix, domain, r.status_code, res, str(detail)[:120]))
+    return res, "HTTP %s %s" % (r.status_code, detail)
 
 
 def check_hi2_email(email):
-    if '@' not in email:
-        return 'unknown'
-    prefix, domain = email.split('@', 1)
-    prefix, domain = prefix.strip(), domain.strip().lower()
-    if not prefix or not domain:
-        return 'unknown'
+    email = (email or "").strip().lower()
+    if "@" not in email:
+        return "invalid"
+    prefix, domain = email.split("@", 1)
+    if domain not in SUPPORTED_DOMAINS:
+        return "unsupported"
 
-    _discover()
+    s = build_session()
+    _warm(s)
+    if _captcha_fail[0] >= 3:
+        _discover_sitekey(s)
 
-    votes = []
-    for attempt in range(MAX_TRIES):
-        v = _once(prefix, domain, attempt)
-        votes.append(v)
+    for i in range(MAX_TRIES):
+        force = (i >= 1)                      # stop trusting the anchor route
+        res, detail = _once(prefix, domain, s, force_reload=force)
+        _log("attempt %d %s -> %s (%s)" % (i + 1, email, res, str(detail)[:120]))
 
-        if v == 'taken':
-            return 'taken'
+        if res in (RES_AVAILABLE, RES_TAKEN):
+            _captcha_fail[0] = 0
+            return res
+        if res == "captcha":
+            _captcha_fail[0] += 1
+        if res == "block":
+            _block_until[0] = time.time() + (2 ** i) * 2.0
+        time.sleep(0.5 + i * 0.4)
 
-        if v == 'not_taken':
-            v2 = _once(prefix, domain, attempt + 1)
-            votes.append(v2)
-            if v2 == 'taken':
-                return 'taken'
-            if v2 == 'not_taken':
-                return 'not_taken'
-
-        if v in ('blocked', 'conn'):
-            _BLOCK_UNTIL[0] = time.time() + min(4 * (attempt + 1), 20)
-        else:
-            time.sleep(0.4 + attempt * 0.4 + random.random() * 0.4)
-
-    _MISS[0] += 1
-    if _MISS[0] % REDISCOVER_AFTER == 0:
-        _discover(force=True)
-
-    t = votes.count('taken')
-    f = votes.count('not_taken')
-    if t and not f:
-        return 'taken'
-    if f and not t:
-        return 'not_taken'
-    return 'unknown'
+    return RES_UNKNOWN
 
 
-def _calibrate(chat, email):
-    if '@' not in email:
-        return send_message(chat, f"{E('warn')} {sc('Use name@hi2.in')}")
-    _discover(force=True)
-    p, d = email.split('@', 1)
-    out = [f"api={_CFG['api']}\nkey={_CFG['key']}"]
-    for _ in range(2):
-        s = build_session()
-        tok = solve_captcha(s)
-        out.append('token=NO' if not tok else f'token={tok[:24]}...')
-        if not tok:
-            continue
-        try:
-            r = s.post(_CFG['api'], timeout=20, headers=_hi2_headers(s.headers['User-Agent']),
-                       data={'domain': d, 'prefix': p, 'alias': p,
-                             'recaptcha': tok, 'g-recaptcha-response': tok})
-            out.append(f"status={r.status_code} verdict={_classify(r, p)}\n{(r.text or '')[:300]}")
-        except Exception as ex:
-            out.append(f"conn error: {ex}")
-    send_message(chat, "<b>Calibration</b>\n\n<code>" + esc("\n\n".join(out)) + "</code>")
+def _calibrate(email):
+    """Full raw diagnostic for one address, returned as chat text."""
+    email = (email or "").strip().lower()
+    if "@" not in email:
+        return "usage: /calibrate name@hi2.in"
+    prefix, domain = email.split("@", 1)
+    s = build_session()
+    _warm(s)
+    out = ["sitekey=" + RECAPTCHA_SITEKEY]
+    tok = solve_captcha(s)
+    out.append("token=" + ("ok len %d" % len(tok) if tok else "FAILED"))
+    if not tok:
+        return "\n".join(out)
+    _throttle()
+    try:
+        r = s.post(HI2_URL, data={"domain": domain, "prefix": prefix, "recaptcha": tok},
+                   timeout=30,
+                   headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                            "X-Requested-With": "XMLHttpRequest"})
+        out.append("status=" + str(r.status_code))
+        out.append("ctype=" + r.headers.get("content-type", "?"))
+        out.append("body=" + (r.text or "")[:600])
+        out.append("verdict=" + _classify(r.status_code, r.text or "")[0])
+    except Exception as e:
+        out.append("error=" + str(e))
+    return "\n".join(out)
 
 
 def _selftest():
-    time.sleep(2)
-    _discover(force=True)
-    p = 'probe' + str(random.randint(100000, 999999))
-    s = build_session()
-    tok = solve_captcha(s)
-    print(f"{spy28}[selftest] api={_CFG['api']} token={'ok' if tok else 'FAILED'}{reset}")
-    if not tok:
-        print(f"{spy28}[selftest] captcha solve failed - Google page shape changed or IP blocked{reset}")
-        return
+    time.sleep(3)
     try:
-        r = s.post(_CFG['api'], timeout=20, headers=_hi2_headers(s.headers['User-Agent']),
-                   data={'domain': 'hi2.in', 'prefix': p, 'alias': p,
-                         'recaptcha': tok, 'g-recaptcha-response': tok})
-        print(f"{spy28}[selftest] status={r.status_code} verdict={_classify(r, p)} "
-              f"body={(r.text or '')[:250]!r}{reset}")
+        s = build_session()
+        _warm(s)
+        _discover_sitekey(s)
+        lines = ["api=" + HI2_URL, "sitekey=" + RECAPTCHA_SITEKEY]
+
+        # step 1: does the captcha token even validate against a token-only endpoint?
+        tok = solve_captcha(s)
+        lines.append("token=" + ("ok" if tok else "FAILED"))
+        if tok:
+            try:
+                _throttle()
+                rc = s.post(HI2_CONFIG, data={"recaptcha": tok}, timeout=25,
+                            headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                                     "X-Requested-With": "XMLHttpRequest"})
+                lines.append("config=%s %r" % (rc.status_code, (rc.text or "")[:120]))
+            except Exception as e:
+                lines.append("config=err %s" % e)
+
+            # step 2: real custom call on a random prefix
+            p = "zz" + "".join(random.choice(string.ascii_lowercase) for _ in range(8))
+            try:
+                _throttle()
+                r = s.post(HI2_URL, data={"domain": "hi2.in", "prefix": p, "recaptcha": tok},
+                           timeout=30,
+                           headers={"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                                    "X-Requested-With": "XMLHttpRequest"})
+                lines.append("custom=%s" % r.status_code)
+                lines.append("body=" + (r.text or "")[:250].replace("\n", " "))
+                lines.append("verdict=" + _classify(r.status_code, r.text or "")[0])
+            except Exception as e:
+                lines.append("custom=err %s" % e)
+
+        msg = "[selftest] " + " | ".join(lines)
+        _log(msg)
+        try:
+            send_message(OWNER_ID, "SELFTEST\n" + msg)
+        except Exception:
+            pass
     except Exception as e:
-        print(f"{spy28}[selftest] request error: {e}{reset}")
+        _log("selftest crashed %s" % e)
 
 
 threading.Thread(target=_selftest, daemon=True).start()
-print(f"{spy28}[i] direct mode - host IPv4 only, {MIN_GAP}s throttle{reset}")
-
-run_bot()
