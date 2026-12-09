@@ -2599,11 +2599,10 @@ if not LOG_CHANNEL:
 if qrcode is None:
     print(f"{spy28}[!] qrcode missing (pip install \"qrcode[pil]\") - users will only see the UPI id{reset}")
 
-
 # ═══════════════════════════════════════════════════════════════════════════
-#  HI2 CHECKER — Chrome TLS impersonation
-#  Same return values: taken / not_taken / unknown. "not_taken" still needs a
-#  real email field in the reply. Proxy stubs kept for the admin buttons.
+#  HI2 CHECKER — Chrome TLS impersonation + self-reporting
+#  Returns taken / not_taken / unknown. Unknown automatically pushes the
+#  diagnostic to the owner, so nothing has to be read from a console.
 # ═══════════════════════════════════════════════════════════════════════════
 HI2_BASE   = 'https://hi2.in'
 HI2_URL    = HI2_BASE + '/api/custom'
@@ -2617,13 +2616,16 @@ RECAPTCHA_RELOAD  = 'https://www.google.com/recaptcha/api2/reload'
 
 MIN_GAP      = 0.9
 CONFIRM_FREE = True
-MAX_TRIES    = 4
+MAX_TRIES    = 3
 BULK_WORKERS = 3
 PROXY_FILE   = 'proxies.txt'
 PROXIES      = []
 
 _PROFILES = ('json', 'json_auth', 'form', 'form_auth', 'query')
-_GOOD     = [None]
+_GOOD      = [None]
+_EDGE      = ['?']
+_LASTDIAG  = [None]
+_DIAGSENT  = [0]
 
 TAKEN_WORDS   = ('already','taken','exist','in use','used','unavailable',
                  'not available','registered','occupied','duplicate','not free')
@@ -2638,8 +2640,6 @@ _last_start   = [0.0]
 _block_until  = [0.0]
 _captcha_fail = [0]
 
-
-# ---- transport: curl_cffi impersonates a real Chrome TLS handshake ----
 try:
     from curl_cffi import requests as _cffi
     TLS_MODE = 'chrome'
@@ -2684,11 +2684,13 @@ def build_session(seed_cookies=None):
 
 def _warm(s):
     try:
-        s.get(HI2_BASE + '/', timeout=25, headers={
+        r = s.get(HI2_BASE + '/', timeout=25, headers={
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
             'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate',
             'Sec-Fetch-Site': 'none', 'Upgrade-Insecure-Requests': '1'})
+        _EDGE[0] = 'stub(len=%d)' % len(r.text or '') if len(r.text or '') < 800 else 'real(len=%d)' % len(r.text or '')
     except Exception as e:
+        _EDGE[0] = 'err'
         _log('warm err %s' % e)
 
 
@@ -2808,6 +2810,15 @@ def _send(s, prefix, domain, tok, profile):
     return s.post(url, data=body, headers=h, timeout=35)
 
 
+def _report(prefix, domain, tok_ok, rows):
+    lines = ['DIAG', 'tls=' + TLS_MODE, 'edge=' + _EDGE[0],
+             'token=' + ('ok' if tok_ok else 'FAILED'),
+             'target=%s@%s' % (prefix, domain)]
+    lines += rows
+    _LASTDIAG[0] = '\n'.join(lines)
+    return _LASTDIAG[0]
+
+
 def _once(prefix, domain, s, force_reload=False):
     tok = solve_captcha(s, force_reload=force_reload)
     if not tok:
@@ -2816,19 +2827,24 @@ def _once(prefix, domain, s, force_reload=False):
     if _GOOD[0] in order:
         order.remove(_GOOD[0]); order.insert(0, _GOOD[0])
     last = ('unknown', 'no profile')
+    rows = []
     for prof in order:
         _throttle()
         try:
             r = _send(s, prefix, domain, tok, prof)
         except Exception as e:
+            rows.append('%-10s err %s' % (prof, str(e)[:60]))
             last = ('net', str(e)); continue
         body = r.text or ''
         res, detail = _classify(r.status_code, body[:1500])
+        rows.append('%-10s %s len=%d %r' % (prof, r.status_code, len(body), body[:70]))
         _log('%s %s@%s -> %s %s %r' % (prof, prefix, domain, r.status_code, res, str(detail)[:100]))
         if res == 'empty':
             last = ('empty', prof + ' empty'); continue
         _GOOD[0] = prof
+        _report(prefix, domain, True, rows)
         return res, '%s HTTP %s %s' % (prof, r.status_code, detail)
+    _report(prefix, domain, True, rows)
     return last
 
 
@@ -2850,7 +2866,20 @@ def check_hi2_email(email):
         if res == 'captcha': _captcha_fail[0] += 1
         if res in ('block', 'empty'): _block_until[0] = time.time() + (2 ** i) * 1.5
         time.sleep(0.5 + i * 0.4)
+    _DIAGSENT[0] = 0
     return 'unknown'
+
+
+def _diag_watch():
+    seen = None
+    while True:
+        time.sleep(1.5)
+        d = _LASTDIAG[0]
+        if d and d != seen and _DIAGSENT[0] < 6:
+            seen = d
+            _DIAGSENT[0] += 1
+            try: send_message(OWNER_ID, d, parse_mode=None)
+            except Exception: pass
 
 
 def _calibrate(email):
@@ -2858,7 +2887,7 @@ def _calibrate(email):
     if '@' not in email: return 'usage: /calibrate name@hi2.in'
     prefix, domain = email.split('@', 1)
     s = build_session(); _warm(s)
-    out = ['tls=' + TLS_MODE, 'sitekey=' + RECAPTCHA_SITEKEY]
+    out = ['tls=' + TLS_MODE, 'edge=' + _EDGE[0]]
     tok = solve_captcha(s)
     out.append('token=' + ('ok' if tok else 'FAILED'))
     if not tok: return '\n'.join(out)
@@ -2878,20 +2907,17 @@ def _selftest():
     try:
         s = build_session(); _warm(s); _discover_sitekey(s)
         p = 'zz' + ''.join(random.choice(string.ascii_lowercase) for _ in range(8))
-        lines = ['tls=' + TLS_MODE, 'api=' + HI2_URL]
+        rows = []
         tok = solve_captcha(s)
-        lines.append('token=' + ('ok' if tok else 'FAILED'))
         if tok:
             for prof in _PROFILES:
                 _throttle()
                 try:
                     r = _send(s, p, 'hi2.in', tok, prof)
-                    lines.append('%s=%s len=%d %r' % (prof, r.status_code, len(r.text or ''), (r.text or '')[:90]))
+                    rows.append('%-10s %s len=%d %r' % (prof, r.status_code, len(r.text or ''), (r.text or '')[:60]))
                 except Exception as e:
-                    lines.append('%s=err %s' % (prof, e))
-        msg = '[selftest] ' + ' | '.join(lines)
-        _log(msg)
-        send_message(OWNER_ID, msg, parse_mode=None)
+                    rows.append('%-10s err %s' % (prof, e))
+        _report(p, 'hi2.in', bool(tok), rows)
     except Exception as e:
         _log('selftest crashed %s' % e)
 
@@ -2899,4 +2925,9 @@ def _selftest():
 def px_load(*a, **k): pass
 def px_add(*a, **k): return True
 def px_status(): return 'direct only · tls=%s' % TLS_MODE
+
+
+threading.Thread(target=_selftest, daemon=True).start()
+threading.Thread(target=_diag_watch, daemon=True).start()
+
 run_bot()
