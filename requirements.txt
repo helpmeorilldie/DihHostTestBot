@@ -3,3 +3,4 @@ colorama
 requests
 Flask
 requests[socks]
+curl_cffi
