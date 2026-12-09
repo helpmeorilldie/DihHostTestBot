@@ -2601,46 +2601,136 @@ if qrcode is None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  CHECKER — DIRECT ONLY (host IPv4)
-#  No proxies. Global throttle + exponential backoff so hi2's rate limit
-#  is respected. 'free' is always confirmed by a second request.
+#  CHECKER — direct only, self-configuring
+#  Endpoint + reCAPTCHA sitekey are read from the live page on boot, the
+#  captcha solver accepts every response shape Google uses, and a probe is
+#  printed to the console so the real reply is visible.
 # ═══════════════════════════════════════════════════════════════════════════
-from collections import deque
+import re as _re2
 
-HI2_URL = 'https://hi2.in/api/custom'
+HI2_BASE = 'https://hi2.in'
+API_URL_DEFAULT = 'https://hi2.in/api/custom'
 MIN_GAP = float(os.getenv('MIN_GAP', '0.8'))
 MAX_TRIES = 5
 BULK_WORKERS = 3
 HI2_DEBUG = 'hi2_debug.log'
+REDISCOVER_AFTER = 10
 
+_CFG = {'api': API_URL_DEFAULT, 'key': RECAPTCHA_SITEKEY, 'ts': 0.0}
 _RL = threading.Lock()
 _LAST_REQ = [0.0]
 _BLOCK_UNTIL = [0.0]
-_RECENT = deque(maxlen=25)
-_WARNED = [0.0]
 _SAMPLES = [0]
+_RECENT = [0, 0]      # [total, frees]
+_MISS = [0]
 
 TAKEN_WORDS = ('already taken', 'already in use', 'already exists', 'already used', 'is taken',
                'not available', 'is unavailable', 'name is used', 'username is used',
-               'email exists', 'is already registered', 'taken')
-FREE_WORDS = ('not taken', 'is available', 'is free', 'not registered', 'does not exist')
+               'email exists', 'is already registered', 'taken', 'not free', 'occupied')
+FREE_WORDS = ('not taken', 'is available', 'available', 'is free', 'not registered',
+              'does not exist', 'not found', 'is unused')
 BLOCK_WORDS = ('captcha', 'recaptcha', 'too many', 'rate limit', 'ratelimit', 'limit exceeded',
                'forbidden', 'blocked', 'access denied', 'cloudflare', 'try again', 'temporarily',
                'denied', 'robot', 'suspicious', 'just a moment', '<html', '<!doctype')
 
 
-def _hi2_headers(ua):
-    return {'User-Agent': ua,
-            'Accept': 'application/json, text/plain, */*',
-            'Accept-Language': 'en-US,en;q=0.5',
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'X-Requested-With': 'XMLHttpRequest',
-            'Authorization': 'Basic bnVsbA==',
-            'Origin': 'https://hi2.in', 'Referer': 'https://hi2.in/'}
+# ── config discovery ───────────────────────────────────────────────────────
+def _grab(pat, text, flags=0):
+    m = _re2.search(pat, text or '', flags)
+    return m.group(1) if m else None
 
 
+def _discover(force=False):
+    if not force and time.time() - _CFG['ts'] < 1800:
+        return
+    _CFG['ts'] = time.time()
+    try:
+        s = build_session(seed_cookies=False)
+        s.headers['Sec-Fetch-Site'] = 'none'
+        s.headers['Sec-Fetch-Mode'] = 'navigate'
+        r = s.get(HI2_BASE + '/', timeout=20)
+        html = r.text or ''
+    except Exception as e:
+        print(f"{spy28}[!] discover: homepage unreachable ({e}){reset}")
+        return
+    if len(html) < 200:
+        print(f"{spy28}[!] discover: homepage looks empty ({len(html)} bytes){reset}")
+        return
+
+    key = _grab(r'(6L[a-zA-Z0-9_\-]{38})', html)
+    chunks = _re2.findall(r'src="(/_next/static/[^"]+\.js)"', html)
+    apis = set(_re2.findall(r'["\'](/(?:api|v1|v2)/[A-Za-z0-9_\-/]{2,40})["\']', html))
+    for c in chunks[:8]:
+        try:
+            js = s.get(HI2_BASE + c, timeout=20).text or ''
+        except Exception:
+            continue
+        key = key or _grab(r'(6L[a-zA-Z0-9_\-]{38})', js)
+        apis.update(_re2.findall(r'["\'](/(?:api|v1|v2)/[A-Za-z0-9_\-/]{2,40})["\']', js))
+
+    if key:
+        _CFG['key'] = key
+    pick = None
+    for cand in sorted(apis):
+        if 'custom' in cand or 'check' in cand or 'avail' in cand:
+            pick = cand
+            break
+    if pick:
+        _CFG['api'] = HI2_BASE + pick
+    print(f"{spy28}[i] discovered api={_CFG['api']} key={_CFG['key'][:14]}... "
+          f"({len(apis)} candidates){reset}")
+
+
+# ── captcha ────────────────────────────────────────────────────────────────
+def _grab_c_token(html):
+    for pat in (r'recaptcha-token"[^>]*value="([^"]+)"',
+                r'id="recaptcha-token"[^>]*value="([^"]+)"',
+                r'name="recaptcha-token"[^>]*value="([^"]+)"',
+                r'"c"\s*:\s*"([^"]{20,})"'):
+        v = _grab(pat, html)
+        if v:
+            return v
+    return None
+
+
+def _grab_c_answer(txt):
+    for pat in (r'"resp",\s*"([^"]+)"', r'"rresp",\s*"([^"]+)"', r'rresp":"([^"]+)"',
+                r'"resp":"([^"]+)"'):
+        v = _grab(pat, txt)
+        if v and v != 'null':
+            return v
+    return None
+
+
+def solve_captcha(session):
+    key = _CFG['key']
+    for anchor in ('https://www.google.com/recaptcha/api2/anchor',
+                   'https://www.google.com/recaptcha/enterprise/anchor'):
+        try:
+            u = f"{anchor}?ar=1&k={key}&co={RECAPTCHA_CO}&hl=en&v={RECAPTCHA_V}&size=invisible"
+            r = session.get(u, timeout=15, headers={_F: random.choice(USER_AGENTS), _K: _b})
+            tok = _grab_c_token(r.text or '')
+            if not tok:
+                continue
+            data = (f"v={RECAPTCHA_V}&reason=q&c={tok}&k={key}&co={RECAPTCHA_CO}"
+                    f"&hl=en&size=invisible")
+            h = {_F: random.choice(USER_AGENTS), _K: u, _c: _e, _d: 'https://www.google.com'}
+            for reload_ep in ('https://www.google.com/recaptcha/enterprise/reload',
+                              'https://www.google.com/recaptcha/api2/reload'):
+                try:
+                    r2 = session.post(reload_ep, data=data, headers=h, timeout=15)
+                    ans = _grab_c_answer(r2.text or '')
+                    if ans:
+                        return ans
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return None
+
+
+# ── plumbing ───────────────────────────────────────────────────────────────
 def _throttle():
-    """One request at a time, MIN_GAP apart, across all threads."""
     while True:
         with _RL:
             now = time.time()
@@ -2651,19 +2741,29 @@ def _throttle():
         time.sleep(min(max(wait, 0.05), 5))
 
 
-def _hi2_dump(why, r):
+def _hi2_headers(ua):
+    return {'User-Agent': ua,
+            'Accept': 'application/json, text/plain, */*',
+            'Accept-Language': 'en-US,en;q=0.5',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Authorization': 'Basic bnVsbA==',
+            'Origin': HI2_BASE, 'Referer': HI2_BASE + '/'}
+
+
+def _dump(why, r):
     try:
         if os.path.exists(HI2_DEBUG) and os.path.getsize(HI2_DEBUG) > 2_000_000:
             os.replace(HI2_DEBUG, HI2_DEBUG + '.1')
         with open(HI2_DEBUG, 'a', encoding='utf-8') as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {why} "
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {why} api={_CFG['api']} "
                     f"status={getattr(r, 'status_code', '?')} "
-                    f"body={((getattr(r, 'text', '') or '')[:400])!r}\n")
+                    f"body={((getattr(r, 'text', '') or '')[:500])!r}\n")
     except Exception:
         pass
 
 
-def _hi2_classify(r, prefix=''):
+def _classify(r, prefix=''):
     code = r.status_code
     body = r.text or ''
     low = body.lower()
@@ -2675,31 +2775,41 @@ def _hi2_classify(r, prefix=''):
         j = None
 
     if isinstance(j, dict):
-        for k in ('prefix', 'username', 'name', 'email'):
+        for k in ('prefix', 'username', 'name', 'email', 'address'):
             v = j.get(k)
             if isinstance(v, str) and v:
                 got = v.split('@')[0].lower().strip()
                 if got and prefix and got != prefix.lower().strip():
                     return 'unknown'
-        if isinstance(j.get('available'), bool):
-            return 'not_taken' if j['available'] else 'taken'
-        for k in ('taken', 'exists', 'registered', 'used'):
+        for k in ('available', 'is_available', 'free', 'is_free'):
+            if isinstance(j.get(k), bool):
+                return 'not_taken' if j[k] else 'taken'
+        for k in ('taken', 'exists', 'registered', 'used', 'is_taken', 'is_registered'):
             if isinstance(j.get(k), bool):
                 return 'taken' if j[k] else 'not_taken'
-        err = j.get('error')
-        if isinstance(err, bool):
-            return 'taken' if err else 'not_taken'
-        if isinstance(err, str) and err.strip():
-            e = err.lower()
-            if any(w in e for w in TAKEN_WORDS):
-                return 'taken'
-            if any(w in e for w in FREE_WORDS):
-                return 'not_taken'
-            if any(w in e for w in ('captcha', 'token', 'too many', 'rate', 'limit')):
-                return 'blocked'
-            return 'unknown'
-        if j.get('success') is False:
-            return 'unknown'
+        for k in ('error', 'success', 'ok'):
+            v = j.get(k)
+            if isinstance(v, bool):
+                if k == 'error':
+                    return 'taken' if v else 'not_taken'
+                return 'not_taken' if v else 'unknown'
+            if isinstance(v, str) and v.strip():
+                e = v.lower()
+                if any(w in e for w in TAKEN_WORDS):
+                    return 'taken'
+                if any(w in e for w in FREE_WORDS):
+                    return 'not_taken'
+                if any(w in e for w in ('captcha', 'token', 'too many', 'rate', 'limit', 'spam')):
+                    return 'blocked'
+                return 'unknown'
+        for k in ('message', 'msg', 'detail'):
+            v = j.get(k)
+            if isinstance(v, str) and v.strip():
+                e = v.lower()
+                if any(w in e for w in TAKEN_WORDS):
+                    return 'taken'
+                if any(w in e for w in FREE_WORDS):
+                    return 'not_taken'
         if j:
             return 'not_taken'
         return 'unknown'
@@ -2708,24 +2818,28 @@ def _hi2_classify(r, prefix=''):
         return 'taken'
     if any(w in low for w in BLOCK_WORDS):
         return 'blocked'
+    if code == 200 and low.strip():
+        return 'unknown'
     return 'unknown'
 
 
-def _hi2_once(prefix, domain, attempt):
+def _once(prefix, domain, attempt):
     _throttle()
     s = build_session(seed_cookies=(attempt % 2 == 0))
     try:
-        token = solve_recaptcha_hi2(s)
+        token = solve_captcha(s)
         if not token:
             return 'blocked'
-        r = s.post(HI2_URL, headers=_hi2_headers(s.headers['User-Agent']), timeout=20,
-                   data={'domain': domain, 'prefix': prefix, 'recaptcha': token})
-        v = _hi2_classify(r, prefix)
+        payload = {'domain': domain, 'prefix': prefix, 'alias': prefix,
+                   'recaptcha': token, 'g-recaptcha-response': token}
+        r = s.post(_CFG['api'], headers=_hi2_headers(s.headers['User-Agent']),
+                   data=payload, timeout=20)
+        v = _classify(r, prefix)
         if v in ('unknown', 'blocked'):
-            _hi2_dump(v, r)
+            _dump(v, r)
         elif v == 'not_taken' and _SAMPLES[0] < 5:
             _SAMPLES[0] += 1
-            _hi2_dump('sample-free', r)
+            _dump('sample-free', r)
         return v
     except Exception:
         return 'conn'
@@ -2736,14 +2850,6 @@ def _hi2_once(prefix, domain, attempt):
             pass
 
 
-def _note(v):
-    _RECENT.append(1 if v == 'not_taken' else 0)
-    if len(_RECENT) == 25 and sum(_RECENT) == 25 and time.time() - _WARNED[0] > 300:
-        _WARNED[0] = time.time()
-        print(f"{spy28}[!] last 25 checks were ALL 'free' - reply format may have changed. "
-              f"Check {HI2_DEBUG}{reset}")
-
-
 def check_hi2_email(email):
     if '@' not in email:
         return 'unknown'
@@ -2752,29 +2858,32 @@ def check_hi2_email(email):
     if not prefix or not domain:
         return 'unknown'
 
+    _discover()
+
     votes = []
     for attempt in range(MAX_TRIES):
-        v = _hi2_once(prefix, domain, attempt)
+        v = _once(prefix, domain, attempt)
         votes.append(v)
 
         if v == 'taken':
             return 'taken'
 
         if v == 'not_taken':
-            if CONFIRM_FREE:
-                v2 = _hi2_once(prefix, domain, attempt + 1)
-                votes.append(v2)
-                if v2 == 'taken':
-                    return 'taken'
-                if v2 == 'not_taken':
-                    return 'not_taken'
-            else:
+            v2 = _once(prefix, domain, attempt + 1)
+            votes.append(v2)
+            if v2 == 'taken':
+                return 'taken'
+            if v2 == 'not_taken':
                 return 'not_taken'
 
-        if v == 'blocked':
+        if v in ('blocked', 'conn'):
             _BLOCK_UNTIL[0] = time.time() + min(4 * (attempt + 1), 20)
         else:
-            time.sleep(0.4 + attempt * 0.5 + random.random() * 0.4)
+            time.sleep(0.4 + attempt * 0.4 + random.random() * 0.4)
+
+    _MISS[0] += 1
+    if _MISS[0] % REDISCOVER_AFTER == 0:
+        _discover(force=True)
 
     t = votes.count('taken')
     f = votes.count('not_taken')
@@ -2788,23 +2897,46 @@ def check_hi2_email(email):
 def _calibrate(chat, email):
     if '@' not in email:
         return send_message(chat, f"{E('warn')} {sc('Use name@hi2.in')}")
+    _discover(force=True)
     p, d = email.split('@', 1)
-    out = []
+    out = [f"api={_CFG['api']}\nkey={_CFG['key']}"]
     for _ in range(2):
         s = build_session()
-        tok = solve_recaptcha_hi2(s)
+        tok = solve_captcha(s)
+        out.append('token=NO' if not tok else f'token={tok[:24]}...')
         if not tok:
-            out.append('no captcha token')
             continue
         try:
-            r = s.post(HI2_URL, timeout=20, headers=_hi2_headers(s.headers['User-Agent']),
-                       data={'domain': d, 'prefix': p, 'recaptcha': tok})
-            out.append(f"status={r.status_code} verdict={_hi2_classify(r, p)}\n{(r.text or '')[:300]}")
+            r = s.post(_CFG['api'], timeout=20, headers=_hi2_headers(s.headers['User-Agent']),
+                       data={'domain': d, 'prefix': p, 'alias': p,
+                             'recaptcha': tok, 'g-recaptcha-response': tok})
+            out.append(f"status={r.status_code} verdict={_classify(r, p)}\n{(r.text or '')[:300]}")
         except Exception as ex:
             out.append(f"conn error: {ex}")
     send_message(chat, "<b>Calibration</b>\n\n<code>" + esc("\n\n".join(out)) + "</code>")
 
 
-print(f"{spy28}[i] direct mode only - host IPv4, {MIN_GAP}s gap between requests{reset}")
+def _selftest():
+    time.sleep(2)
+    _discover(force=True)
+    p = 'probe' + str(random.randint(100000, 999999))
+    s = build_session()
+    tok = solve_captcha(s)
+    print(f"{spy28}[selftest] api={_CFG['api']} token={'ok' if tok else 'FAILED'}{reset}")
+    if not tok:
+        print(f"{spy28}[selftest] captcha solve failed - Google page shape changed or IP blocked{reset}")
+        return
+    try:
+        r = s.post(_CFG['api'], timeout=20, headers=_hi2_headers(s.headers['User-Agent']),
+                   data={'domain': 'hi2.in', 'prefix': p, 'alias': p,
+                         'recaptcha': tok, 'g-recaptcha-response': tok})
+        print(f"{spy28}[selftest] status={r.status_code} verdict={_classify(r, p)} "
+              f"body={(r.text or '')[:250]!r}{reset}")
+    except Exception as e:
+        print(f"{spy28}[selftest] request error: {e}{reset}")
+
+
+threading.Thread(target=_selftest, daemon=True).start()
+print(f"{spy28}[i] direct mode - host IPv4 only, {MIN_GAP}s throttle{reset}")
 
 run_bot()
