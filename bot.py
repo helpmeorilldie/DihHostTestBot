@@ -1628,7 +1628,7 @@ def _admin_help_text():
                       "<code>/token [CODE] checks max_users [days]</code>",
                       "<code>/tokens</code>  <code>/deltoken CODE</code>  <code>/tasks</code>",
                       "<code>/givechecks @username number</code>",
-                      "<code>/proxies</code>  <code>/addproxy ip:port</code>  <code>/calibrate name@hi2.in</code>"])
+                      "<code>/calibrate name@hi2.in</code>"])
 
 
 def _userinfo_text(r):
@@ -2170,21 +2170,6 @@ def _admin_command(uid, chat, m, text):
         notice(chat, f"{E('ok')} {esc(_label(r))} ➛ {sc('banned') if cmd == '/ban' else sc('unbanned')}", ttl=10)
         log(f"{P('ban')} <b>{sc('Banned') if cmd == '/ban' else sc('Unbanned')}</b>\n{_utag_id(r['user_id'])}")
         return True
-    if cmd == '/proxies':
-        notice(chat, px_status(), ttl=40); return True
-    if cmd == '/addproxy':
-        if len(a) != 1:
-            usage('/addproxy ip:port  or  user:pass@ip:port'); return True
-        if px_add(a[0]):
-            try:
-                with open(PROXY_FILE, 'a', encoding='utf-8') as f:
-                    f.write(a[0] + "\n")
-            except Exception:
-                pass
-            notice(chat, f"{E('ok')} {sc('Proxy added, verifying...')}", ttl=8)
-        else:
-            notice(chat, f"{E('warn')} {sc('Invalid or already in the pool.')}", ttl=8)
-        return True
     if cmd == '/calibrate':
         if len(a) != 1:
             usage('/calibrate name@hi2.in'); return True
@@ -2616,52 +2601,24 @@ if qrcode is None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  CHECKER (strict) + SMALL SELF-VERIFYING PROXY POOL
-#  No hardcoded list. Free proxies are only admitted to the pool after they
-#  pass a REAL hi2.in captcha check, so dead/blocked IPs are never used.
-#  Your server IP is always available as the last route.
+#  CHECKER — DIRECT ONLY (host IPv4)
+#  No proxies. Global throttle + exponential backoff so hi2's rate limit
+#  is respected. 'free' is always confirmed by a second request.
 # ═══════════════════════════════════════════════════════════════════════════
-import concurrent.futures as cf
 from collections import deque
 
-try:
-    import socks  # noqa: F401
-except Exception:
-    os.system(f'"{sys.executable}" -m pip install PySocks')
-    try:
-        import socks  # noqa: F401
-    except Exception:
-        pass
-
 HI2_URL = 'https://hi2.in/api/custom'
-PROXY_FILE = os.getenv('PROXY_FILE', 'proxies.txt')
-CONFIRM_FREE = os.getenv('CONFIRM_FREE', '1') == '1'
-MAX_TRIES = 4
+MIN_GAP = float(os.getenv('MIN_GAP', '0.8'))
+MAX_TRIES = 5
 BULK_WORKERS = 3
-PROXY_TIMEOUT = int(os.getenv('PROXY_TIMEOUT', '12'))
-PX_RECHECK = int(os.getenv('PX_RECHECK', '600'))
-MAX_POOL = int(os.getenv('MAX_POOL', '8'))
-MIN_GAP = 0.6
 HI2_DEBUG = 'hi2_debug.log'
 
-# optional manual extras (ip:port) - still verified before use
-PROXIES = []
-
-FREE_PROXY_SOURCES = [
-    'https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt',
-    'https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt',
-    'https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt',
-    'https://raw.githubusercontent.com/clarketm/proxy-list/master/proxy-list-raw.txt',
-    'https://www.proxy-list.download/api/v1/get?type=http',
-    'https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=5000&country=all&ssl=all&anonymity=all',
-]
-
-_pl = threading.Lock()
-_POOL = {}
-_LASTBLK = [0.0]
-_SAMPLES = [0]
+_RL = threading.Lock()
+_LAST_REQ = [0.0]
+_BLOCK_UNTIL = [0.0]
 _RECENT = deque(maxlen=25)
 _WARNED = [0.0]
+_SAMPLES = [0]
 
 TAKEN_WORDS = ('already taken', 'already in use', 'already exists', 'already used', 'is taken',
                'not available', 'is unavailable', 'name is used', 'username is used',
@@ -2670,22 +2627,6 @@ FREE_WORDS = ('not taken', 'is available', 'is free', 'not registered', 'does no
 BLOCK_WORDS = ('captcha', 'recaptcha', 'too many', 'rate limit', 'ratelimit', 'limit exceeded',
                'forbidden', 'blocked', 'access denied', 'cloudflare', 'try again', 'temporarily',
                'denied', 'robot', 'suspicious', 'just a moment', '<html', '<!doctype')
-
-
-def _mk_route(url, free=False):
-    return {'url': url, 'next': 0.0, 'fails': 0, 'ok': 0, 'bad': 0, 'cool': 0.0,
-            'state': 'direct' if url is None else 'new', 'free': free}
-
-
-def _px_norm(p):
-    p = (p or '').strip()
-    if not p or p.startswith('#'):
-        return None
-    return p if '://' in p else 'http://' + p
-
-
-def _px_mask(url):
-    return 'direct' if not url else _re.sub(r'//[^@/]*@', '//***@', url)
 
 
 def _hi2_headers(ua):
@@ -2698,208 +2639,24 @@ def _hi2_headers(ua):
             'Origin': 'https://hi2.in', 'Referer': 'https://hi2.in/'}
 
 
-def _px_validate(url):
-    """True only if this proxy can actually complete a hi2.in captcha check."""
-    s = build_session(seed_cookies=False)
-    if url:
-        s.proxies = {'http': url, 'https': url}
-    try:
-        tok = solve_recaptcha_hi2(s)
-        if not tok:
-            return False
-        r = s.post(HI2_URL, timeout=PROXY_TIMEOUT, headers=_hi2_headers(s.headers['User-Agent']),
-                   data={'domain': 'hi2.in',
-                         'prefix': 'eb' + str(random.randint(100000, 999999)),
-                         'recaptcha': tok})
-        return _hi2_classify(r) in ('taken', 'not_taken')
-    except Exception:
-        return False
-    finally:
-        try:
-            s.close()
-        except Exception:
-            pass
-
-
-def _fetch_candidates():
-    out = set()
-    pat = _re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}$')
-    for src in FREE_PROXY_SOURCES:
-        try:
-            for ln in requests.get(src, timeout=15).text.splitlines()[:900]:
-                s = ln.strip()
-                if pat.match(s):
-                    out.add('http://' + s)
-        except Exception:
-            continue
-    return list(out)
-
-
-def px_add(p, free=False):
-    url = _px_norm(p)
-    if not url:
-        return False
-    with _pl:
-        if url in _POOL:
-            return False
-        _POOL[url] = _mk_route(url, free)
-    threading.Thread(target=_px_probe, args=(url,), daemon=True).start()
-    return True
-
-
-def _px_probe(url):
-    if not _px_validate(url):
-        with _pl:
-            _POOL.pop(url, None)
-
-
-def px_load():
-    for p in PROXIES:
-        px_add(p)
-    try:
-        with open(PROXY_FILE, encoding='utf-8') as f:
-            for line in f:
-                px_add(line)
-    except Exception:
-        pass
-    with _pl:
-        if 'direct' not in _POOL:
-            _POOL['direct'] = _mk_route(None)
-
-
-def px_check_all():
-    with _pl:
-        items = [e['url'] for e in _POOL.values() if e['url'] and e['state'] == 'alive']
-    if not items:
-        return 0
-    kept = 0
-    with cf.ThreadPoolExecutor(10) as ex:
-        for url, ok in zip(items, ex.map(_px_validate, items)):
-            with _pl:
-                e = _POOL.get(url)
-                if not e:
-                    continue
-                if ok:
-                    kept += 1
-                    e['fails'] = 0
-                    e['cool'] = 0.0
-                else:
-                    e['state'] = 'dead'
-                    e['fails'] += 1
-    return kept
-
-
-def _px_pick(used=None, max_wait=15):
-    ex = {id(x) for x in (used or [])}
-    deadline = time.time() + max_wait
+def _throttle():
+    """One request at a time, MIN_GAP apart, across all threads."""
     while True:
-        now_ = time.time()
-        with _pl:
-            everything = list(_POOL.values())
-            ready = [e for e in everything if e['cool'] <= now_ and id(e) not in ex]
-            cands = [e for e in ready if e['state'] == 'alive']
-            if not cands:
-                cands = [e for e in ready if e['state'] == 'direct']
-            if not cands:
-                cands = [e for e in ready if e['state'] == 'new']
-            if cands:
-                e = max(cands, key=lambda x: ((x['ok'] + 1) / (x['ok'] + x['bad'] + 2), -x['next']))
-                start = max(now_, e['next'])
-                e['next'] = start + MIN_GAP + random.uniform(0.05, 0.4) + min(e['fails'], 5) * 1.5
-                return e, start
-            if not everything:
-                return None, 0
-            wait = min(e['cool'] for e in everything) - now_
-        if time.time() + min(max(wait, 0.4), 8) > deadline:
-            return None, 0
-        time.sleep(min(max(wait, 0.4), 8))
+        with _RL:
+            now = time.time()
+            if now >= _BLOCK_UNTIL[0] and now >= _LAST_REQ[0] + MIN_GAP:
+                _LAST_REQ[0] = now
+                return
+            wait = max(_BLOCK_UNTIL[0], _LAST_REQ[0] + MIN_GAP) - now
+        time.sleep(min(max(wait, 0.05), 5))
 
 
-def _px_mark(e, verdict):
-    with _pl:
-        if verdict in ('taken', 'not_taken'):
-            e['ok'] += 1
-            e['fails'] = 0
-            e['cool'] = 0.0
-            if e['url']:
-                e['state'] = 'alive'
-            return
-        e['bad'] += 1
-        e['fails'] += 1
-        if verdict == 'blocked':
-            _LASTBLK[0] = time.time()
-            e['cool'] = time.time() + min(15 * (2 ** (e['fails'] - 1)), 600)
-        elif verdict == 'conn':
-            e['cool'] = time.time() + min(60 * e['fails'], 1800)
-            if e['fails'] >= 2 and e['url']:
-                e['state'] = 'dead'
-        else:
-            if e['fails'] >= 3:
-                e['cool'] = time.time() + 90
-            if e['fails'] >= 4 and e['url']:
-                e['state'] = 'dead'
-        if e['free'] and e['ok'] == 0 and e['fails'] >= 2:
-            _POOL.pop(e['url'], None)
-
-
-def px_status():
-    now_ = time.time()
-    with _pl:
-        es = list(_POOL.values())
-    alive = sum(1 for e in es if e['state'] == 'alive')
-    dead = sum(1 for e in es if e['state'] == 'dead')
-    lines = [bq(f"{E('link')} {sc('Proxy pool')}"), "",
-             row('ok', 'Working', alive), row('err', 'Dropped', dead), SEP,
-             f"{E('bolt')} {sc('Direct (server IP)')} ➛ {sc('always available')}"]
-    for e in sorted([x for x in es if x['url']], key=lambda x: -(x['ok']))[:15]:
-        st = f"{sc('cooling')} {int(e['cool'] - now_)}s" if e['cool'] > now_ else e['state']
-        lines.append(f"{E('ok') if e['ok'] else E('time')} <code>{esc(_px_mask(e['url']))}</code> ➛ "
-                     f"{e['ok']}✓ {e['bad']}✗ · {st}")
-    if not [x for x in es if x['url']]:
-        lines.append(sc('No proxy admitted yet, running on the server IP.'))
-    return "\n".join(lines)
-
-
-def _px_worker():
-    time.sleep(3)
-    while True:
-        try:
-            px_check_all()
-            with _pl:
-                have = sum(1 for e in _POOL.values() if e['url'] and e['state'] == 'alive')
-                known = set(_POOL)
-            if have < MAX_POOL:
-                cands = [c for c in _fetch_candidates() if c not in known]
-                random.shuffle(cands)
-                cands = cands[:max(8, (MAX_POOL - have) * 8)]
-                if cands:
-                    with cf.ThreadPoolExecutor(25) as ex:
-                        for url, ok in zip(cands, ex.map(_px_validate, cands)):
-                            if not ok:
-                                continue
-                            with _pl:
-                                if url not in _POOL:
-                                    _POOL[url] = _mk_route(url, True)
-                                e = _POOL[url]
-                                e['state'] = 'alive'
-                                e['ok'] += 1
-                                e['fails'] = 0
-                                e['cool'] = 0.0
-            with _pl:
-                n = sum(1 for e in _POOL.values() if e['url'] and e['state'] == 'alive')
-            print(f"{spy28}[i] proxy pool: {n} verified route(s), direct fallback ready{reset}")
-        except Exception as ex:
-            print(f"{spy28}[!] proxy refresh: {ex}{reset}")
-        time.sleep(PX_RECHECK)
-
-
-def _hi2_dump(why, r, route=None):
+def _hi2_dump(why, r):
     try:
         if os.path.exists(HI2_DEBUG) and os.path.getsize(HI2_DEBUG) > 2_000_000:
             os.replace(HI2_DEBUG, HI2_DEBUG + '.1')
         with open(HI2_DEBUG, 'a', encoding='utf-8') as f:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {why} "
-                    f"via={_px_mask((route or {}).get('url'))} "
                     f"status={getattr(r, 'status_code', '?')} "
                     f"body={((getattr(r, 'text', '') or '')[:400])!r}\n")
     except Exception:
@@ -2954,22 +2711,21 @@ def _hi2_classify(r, prefix=''):
     return 'unknown'
 
 
-def _hi2_once(prefix, domain, attempt, route):
+def _hi2_once(prefix, domain, attempt):
+    _throttle()
     s = build_session(seed_cookies=(attempt % 2 == 0))
-    if route and route.get('url'):
-        s.proxies = {'http': route['url'], 'https': route['url']}
     try:
         token = solve_recaptcha_hi2(s)
         if not token:
             return 'blocked'
-        r = s.post(HI2_URL, headers=_hi2_headers(s.headers['User-Agent']), timeout=15,
+        r = s.post(HI2_URL, headers=_hi2_headers(s.headers['User-Agent']), timeout=20,
                    data={'domain': domain, 'prefix': prefix, 'recaptcha': token})
         v = _hi2_classify(r, prefix)
         if v in ('unknown', 'blocked'):
-            _hi2_dump(v, r, route)
+            _hi2_dump(v, r)
         elif v == 'not_taken' and _SAMPLES[0] < 5:
             _SAMPLES[0] += 1
-            _hi2_dump('sample-free', r, route)
+            _hi2_dump('sample-free', r)
         return v
     except Exception:
         return 'conn'
@@ -2984,7 +2740,7 @@ def _note(v):
     _RECENT.append(1 if v == 'not_taken' else 0)
     if len(_RECENT) == 25 and sum(_RECENT) == 25 and time.time() - _WARNED[0] > 300:
         _WARNED[0] = time.time()
-        print(f"{spy28}[!] last 25 checks were ALL 'free' - the reply format may have changed. "
+        print(f"{spy28}[!] last 25 checks were ALL 'free' - reply format may have changed. "
               f"Check {HI2_DEBUG}{reset}")
 
 
@@ -2996,38 +2752,29 @@ def check_hi2_email(email):
     if not prefix or not domain:
         return 'unknown'
 
-    used, votes = [], []
+    votes = []
     for attempt in range(MAX_TRIES):
-        e, start = _px_pick(used)
-        if e is None:
-            break
-        if start > time.time():
-            time.sleep(start - time.time())
-        v = _hi2_once(prefix, domain, attempt, e)
-        used.append(e)
-        _px_mark(e, v)
+        v = _hi2_once(prefix, domain, attempt)
         votes.append(v)
 
         if v == 'taken':
             return 'taken'
 
         if v == 'not_taken':
-            if not CONFIRM_FREE:
+            if CONFIRM_FREE:
+                v2 = _hi2_once(prefix, domain, attempt + 1)
+                votes.append(v2)
+                if v2 == 'taken':
+                    return 'taken'
+                if v2 == 'not_taken':
+                    return 'not_taken'
+            else:
                 return 'not_taken'
-            e2, st2 = _px_pick(used, max_wait=3)
-            if e2 is None:
-                return 'not_taken'
-            if st2 > time.time():
-                time.sleep(st2 - time.time())
-            v2 = _hi2_once(prefix, domain, attempt + 1, e2)
-            used.append(e2)
-            _px_mark(e2, v2)
-            votes.append(v2)
-            if v2 == 'taken':
-                return 'taken'
-            if v2 == 'not_taken':
-                return 'not_taken'
-        time.sleep(0.3 + random.random() * 0.4)
+
+        if v == 'blocked':
+            _BLOCK_UNTIL[0] = time.time() + min(4 * (attempt + 1), 20)
+        else:
+            time.sleep(0.4 + attempt * 0.5 + random.random() * 0.4)
 
     t = votes.count('taken')
     f = votes.count('not_taken')
@@ -3043,31 +2790,21 @@ def _calibrate(chat, email):
         return send_message(chat, f"{E('warn')} {sc('Use name@hi2.in')}")
     p, d = email.split('@', 1)
     out = []
-    for i in range(2):
-        e, st = _px_pick()
-        if e is None:
-            break
-        if st > time.time():
-            time.sleep(st - time.time())
+    for _ in range(2):
         s = build_session()
-        if e.get('url'):
-            s.proxies = {'http': e['url'], 'https': e['url']}
         tok = solve_recaptcha_hi2(s)
         if not tok:
             out.append('no captcha token')
             continue
         try:
-            r = s.post(HI2_URL, timeout=15, headers=_hi2_headers(s.headers['User-Agent']),
+            r = s.post(HI2_URL, timeout=20, headers=_hi2_headers(s.headers['User-Agent']),
                        data={'domain': d, 'prefix': p, 'recaptcha': tok})
-            out.append(f"via={_px_mask(e.get('url'))} status={r.status_code} "
-                       f"verdict={_hi2_classify(r, p)}\n{(r.text or '')[:300]}")
+            out.append(f"status={r.status_code} verdict={_hi2_classify(r, p)}\n{(r.text or '')[:300]}")
         except Exception as ex:
             out.append(f"conn error: {ex}")
     send_message(chat, "<b>Calibration</b>\n\n<code>" + esc("\n\n".join(out)) + "</code>")
 
 
-px_load()
-threading.Thread(target=_px_worker, daemon=True).start()
-print(f"{spy28}[i] starting on the server IP, hunting verified proxies in background{reset}")
+print(f"{spy28}[i] direct mode only - host IPv4, {MIN_GAP}s gap between requests{reset}")
 
 run_bot()
