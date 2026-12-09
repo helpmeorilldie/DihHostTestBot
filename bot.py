@@ -2601,9 +2601,9 @@ if qrcode is None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  HI2 CHECKER — encoding negotiation
-#  Same return values as before: taken / not_taken / unknown.
-#  A "not_taken" still requires a real email field in the reply.
+#  HI2 CHECKER — Chrome TLS impersonation
+#  Same return values: taken / not_taken / unknown. "not_taken" still needs a
+#  real email field in the reply. Proxy stubs kept for the admin buttons.
 # ═══════════════════════════════════════════════════════════════════════════
 HI2_BASE   = 'https://hi2.in'
 HI2_URL    = HI2_BASE + '/api/custom'
@@ -2615,13 +2615,12 @@ RECAPTCHA_V       = 'XrIDux0s7SoNe6_IHkjGC92W'
 RECAPTCHA_ANCHOR  = 'https://www.google.com/recaptcha/api2/anchor'
 RECAPTCHA_RELOAD  = 'https://www.google.com/recaptcha/api2/reload'
 
-UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
-
-MIN_GAP       = 0.9
-CONFIRM_FREE  = True
-MAX_TRIES     = 4
-BULK_WORKERS  = 3
+MIN_GAP      = 0.9
+CONFIRM_FREE = True
+MAX_TRIES    = 4
+BULK_WORKERS = 3
+PROXY_FILE   = 'proxies.txt'
+PROXIES      = []
 
 _PROFILES = ('json', 'json_auth', 'form', 'form_auth', 'query')
 _GOOD     = [None]
@@ -2640,6 +2639,20 @@ _block_until  = [0.0]
 _captcha_fail = [0]
 
 
+# ---- transport: curl_cffi impersonates a real Chrome TLS handshake ----
+try:
+    from curl_cffi import requests as _cffi
+    TLS_MODE = 'chrome'
+except Exception:
+    try:
+        os.system('pip install -q curl_cffi')
+        from curl_cffi import requests as _cffi
+        TLS_MODE = 'chrome'
+    except Exception:
+        _cffi = None
+        TLS_MODE = 'requests'
+
+
 def _log(msg):
     line = '[%s] %s' % (time.strftime('%H:%M:%S'), msg)
     try: print(line, flush=True)
@@ -2652,16 +2665,15 @@ def _log(msg):
 
 
 def build_session(seed_cookies=None):
-    s = requests.Session()
+    if _cffi is not None:
+        s = _cffi.Session(impersonate='chrome')
+    else:
+        s = requests.Session()
     s.headers.update({
-        'User-Agent': UA,
         'Accept': 'application/json, text/plain, */*',
         'Accept-Language': 'en-US,en;q=0.9',
         'Origin': HI2_BASE,
         'Referer': HI2_BASE + '/',
-        'sec-ch-ua': '"Chromium";v="131", "Not_A Brand";v="24"',
-        'sec-ch-ua-mobile': '?0',
-        'sec-ch-ua-platform': '"Windows"',
         'Sec-Fetch-Dest': 'empty',
         'Sec-Fetch-Mode': 'cors',
         'Sec-Fetch-Site': 'same-origin',
@@ -2672,10 +2684,10 @@ def build_session(seed_cookies=None):
 
 def _warm(s):
     try:
-        s.get(HI2_BASE + '/', timeout=20, headers={
+        s.get(HI2_BASE + '/', timeout=25, headers={
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
             'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate',
-            'Sec-Fetch-Site': 'none', 'Upgrade-Insecure-Requests': '1',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'})
+            'Sec-Fetch-Site': 'none', 'Upgrade-Insecure-Requests': '1'})
     except Exception as e:
         _log('warm err %s' % e)
 
@@ -2683,7 +2695,7 @@ def _warm(s):
 def _discover_sitekey(s):
     global RECAPTCHA_SITEKEY
     try:
-        r = s.get(HI2_BASE + '/', timeout=20)
+        r = s.get(HI2_BASE + '/', timeout=25)
         m = re.search(r'render=([A-Za-z0-9_\-]{35,45})', r.text or '')
         if m and m.group(1) != RECAPTCHA_SITEKEY:
             RECAPTCHA_SITEKEY = m.group(1)
@@ -2793,7 +2805,7 @@ def _send(s, prefix, domain, tok, profile):
         body = {'domain': domain, 'prefix': prefix, 'recaptcha': tok}
     if profile.endswith('_auth'):
         h['Authorization'] = 'Basic '
-    return s.post(url, data=body, headers=h, timeout=30)
+    return s.post(url, data=body, headers=h, timeout=35)
 
 
 def _once(prefix, domain, s, force_reload=False):
@@ -2846,7 +2858,7 @@ def _calibrate(email):
     if '@' not in email: return 'usage: /calibrate name@hi2.in'
     prefix, domain = email.split('@', 1)
     s = build_session(); _warm(s)
-    out = ['sitekey=' + RECAPTCHA_SITEKEY]
+    out = ['tls=' + TLS_MODE, 'sitekey=' + RECAPTCHA_SITEKEY]
     tok = solve_captcha(s)
     out.append('token=' + ('ok' if tok else 'FAILED'))
     if not tok: return '\n'.join(out)
@@ -2862,11 +2874,11 @@ def _calibrate(email):
 
 
 def _selftest():
-    time.sleep(3)
+    time.sleep(4)
     try:
         s = build_session(); _warm(s); _discover_sitekey(s)
         p = 'zz' + ''.join(random.choice(string.ascii_lowercase) for _ in range(8))
-        lines = ['api=' + HI2_URL]
+        lines = ['tls=' + TLS_MODE, 'api=' + HI2_URL]
         tok = solve_captcha(s)
         lines.append('token=' + ('ok' if tok else 'FAILED'))
         if tok:
@@ -2884,10 +2896,7 @@ def _selftest():
         _log('selftest crashed %s' % e)
 
 
-# proxy helpers kept so the admin buttons do not crash
-PROXY_FILE = 'proxies.txt'
-PROXIES = []
 def px_load(*a, **k): pass
 def px_add(*a, **k): return True
-def px_status(): return 'direct only (%d routes)' % len(_GOOD)
+def px_status(): return 'direct only · tls=%s' % TLS_MODE
 run_bot()
