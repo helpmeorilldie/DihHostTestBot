@@ -120,25 +120,124 @@ spy30='\x1b[38;5;220m'
 reset=_P
 bold=_Q
 SUPPORTED_DOMAINS=[_W,'telegmail.com']
+RECAPTCHA_SITEKEY = os.getenv('HI2_SITEKEY') or '6LfEUPkgAAAAAKTgbMoewQkWBEQhO2VPL4QviKct'
+RECAPTCHA_CO      = os.getenv('HI2_CO')      or 'aHR0cHM6Ly9oaTIuaW46NDQz'
 RECAPTCHA_SITEKEY='6LfEUPkgAAAAAKTgbMoewQkWBEQhO2VPL4QviKct'
 RECAPTCHA_CO='aHR0cHM6Ly9oaTIuaW46NDQz'
 RECAPTCHA_V='XrIDux0s7SoNe6_IHkjGC92W'
 USER_AGENTS=['Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0','Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 OPR/108.0.0.0','Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36 Edg/123.0.0.0','Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36']
 DEFAULT_COOKIES={'__eoi':'ID=84791c9b377760ae:T=1785815548:RT=1792303549:S=AA-AfjbAwxHu8AEDm58GilHT3t8P','__gads':'ID=d35d042016429679:T=1785815548:RT=1792303548:S=ALNI_MZSbvQNM9tUxE_CmZnXbUQWGG3kdQ','__gpi':'UID=0000145fbef21f84:T=1785815548:RT=1792303549:S=ALNI_MY_LJgZNcPDvOPq2U5kNuOWvCQotQ','_ga':'GA1.1.1815008449.1785815546','_ga_02VF9D5F26':'GS2.1.s1792303540$o18$g0$t1792303540$j60$l0$h0','FCCDCF':'[null,null,null,null,null,null,[[32,"[\\"42eb93fe-68c7-4034-96db-c13bb605dd03\\",[1785815556,751000000]]"]]]','FCNEC':'[["AKsRol8RF5LPgmRao6cebT6eoNufsXC40Wwgytn794ql_B5zzX--7wmkvDU6Esk0nXehFzYvJZ2jRdoE9CPO20HK1fSnQ8aIrv0vxQGTzJXI38I3eBti2LaIXRtHZiYACNxOjS3mWLkn0GetUYHYnWDfEOvrLJkhyQ=="]]'}
 def build_session(seed_cookies=_I):
-	A=requests.Session();A.headers.update({_F:random.choice(USER_AGENTS),_X:_Z,_Y:_a,'Accept-Encoding':'gzip, deflate, br','Connection':'keep-alive','Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin','TE':'trailers'})
+	A=requests.Session();A.headers.update({_F:random.choice(USER_AGENTS),_X:_Z,_Y:_a,'Accept-Encoding':'gzip, deflate','Connection':'keep-alive','Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin','TE':'trailers'})
 	if seed_cookies:
 		for(B,C)in DEFAULT_COOKIES.items():A.cookies.set(B,C,domain=_W)
 	return A
-def solve_recaptcha_hi2(session):
-	F='resp","';E='recaptcha-token" value="';A=session
-	try:
-		B=f"https://www.google.com/recaptcha/api2/anchor?ar=1&k={RECAPTCHA_SITEKEY}&co={RECAPTCHA_CO}&hl=en&v={RECAPTCHA_V}&size=invisible";C=A.get(B,timeout=12,headers={_F:random.choice(USER_AGENTS),_K:_b})
-		if E not in C.text:return
-		G=C.text.split(E)[1].split('"')[0];H=f"v={RECAPTCHA_V}&reason=q&c={G}&k={RECAPTCHA_SITEKEY}&co={RECAPTCHA_CO}&hl=en&size=invisible";I={_F:random.choice(USER_AGENTS),_K:B,_c:_e,_d:'https://www.google.com'};D=A.post('https://www.google.com/recaptcha/enterprise/reload',data=H,headers=I,timeout=12)
-		if F not in D.text:return
-		return D.text.split(F)[1].split('"')[0]
-	except Exception:return
+
+import re as _rc_re
+
+RECAPTCHA_DEBUG = 'recaptcha_debug.log'
+_RC_ANCHOR = 'https://www.google.com/recaptcha/api2/anchor'
+_RC_RELEASE = _rc_re.compile(r'/recaptcha/releases/([0-9A-Za-z._\-]+)/')
+_RC_APIBASE = _rc_re.compile(r"__recaptcha_api'\]\s*=\s*'([^']+)'")
+_RC_TOKEN = (
+    _rc_re.compile(r'id="recaptcha-token"[^>]*?value="([^"]+)"'),
+    _rc_re.compile(r'name="recaptcha-token"[^>]*?value="([^"]+)"'),
+    _rc_re.compile(r'"recaptcha-token"\s*,\s*"([^"]+)"'),
+    _rc_re.compile(r'\\x22(0[0-9A-Za-z_\-]{60,})\\x22'),
+    _rc_re.compile(r'(?<![0-9A-Za-z_\-])(0[0-9A-Za-z_\-]{80,})'),
+)
+_RC_RRESP = _rc_re.compile(r'"rresp"\s*,\s*"([^"]+)"')
+_RC_UVRESP = _rc_re.compile(r'"uvresp"\s*,\s*"([^"]+)"')
+
+
+def _rc_dump(tag, txt):
+    try:
+        with open(RECAPTCHA_DEBUG, 'a', encoding='utf-8') as f:
+            f.write("[%s] %s: %r\n" % (time.strftime('%Y-%m-%d %H:%M:%S'), tag, (txt or '')[:700]))
+    except Exception:
+        pass
+
+
+def solve_recaptcha_hi2(session, sitekey=None, co=None):
+    """Fresh reCAPTCHA token for hi2.in, or None.
+
+    anchor page -> live script version + API base + anchor token -> reload -> rresp.
+    Self-heals when Google rotates the version or switches api2 <-> enterprise.
+    """
+    sitekey = sitekey or RECAPTCHA_SITEKEY
+    co = co or RECAPTCHA_CO
+    ua = session.headers.get('User-Agent') or random.choice(USER_AGENTS)
+
+    h = {'User-Agent': ua,
+         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+         'Accept-Language': 'en-US,en;q=0.5',
+         'Accept-Encoding': 'gzip, deflate',
+         'Referer': 'https://hi2.in/'}
+
+    def _anchor(base, ver):
+        url = ('%sanchor?ar=1&k=%s&co=%s&hl=en&v=%s&size=invisible&cb=%d'
+               % (base, sitekey, co, ver, random.randint(10 ** 8, 10 ** 9)))
+        try:
+            return url, session.get(url, headers=h, timeout=12).text or ''
+        except Exception as e:
+            _rc_dump('anchor-error', str(e))
+            return url, ''
+
+    for _try in range(2):
+        anchor, page = _anchor('https://www.google.com/recaptcha/api2/', RECAPTCHA_V)
+        if not page:
+            time.sleep(0.5)
+            continue
+
+        m = _RC_APIBASE.search(page)
+        api = m.group(1) if m else 'https://www.google.com/recaptcha/api2/'
+        if '/enterprise/' in api and '/api2/' in anchor:      # key lives on the enterprise tree
+            anchor, page = _anchor(api, RECAPTCHA_V)
+
+        ver = RECAPTCHA_V
+        m = _RC_RELEASE.search(page)
+        if m:
+            ver = m.group(1)                                  # never trust the hardcoded version
+
+        tok = None
+        for rx in _RC_TOKEN:
+            m = rx.search(page)
+            if m:
+                tok = m.group(1)
+                break
+        if not tok:
+            _rc_dump('no-token-in-anchor', page)
+            time.sleep(0.5)
+            continue
+
+        post = {'User-Agent': ua, 'Accept': '*/*',
+                'Accept-Language': 'en-US,en;q=0.5',
+                'Accept-Encoding': 'gzip, deflate',
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Origin': 'https://www.google.com', 'Referer': anchor,
+                'X-Requested-With': 'XMLHttpRequest'}
+        try:
+            r = session.post(api + 'reload', headers=post, timeout=12, data={
+                'v': ver, 'reason': 'q', 'c': tok, 'k': sitekey,
+                'co': co, 'hl': 'en', 'size': 'invisible'})
+            body = r.text or ''
+            m = _RC_RRESP.search(body)
+            if m:
+                return m.group(1)
+            m = _RC_UVRESP.search(body)                       # invisible v2 wants a challenge step
+            if m:
+                r2 = session.post(api + 'userverify', headers=post, timeout=12, data={
+                    'v': ver, 'c': tok, 'k': sitekey, 'co': co,
+                    'hl': 'en', 'size': 'invisible', 'response': m.group(1)})
+                m2 = _RC_RRESP.search(r2.text or '')
+                if m2:
+                    return m2.group(1)
+            _rc_dump('reload', body)
+        except Exception as e:
+            _rc_dump('reload-error', str(e))
+        time.sleep(0.5)
+    return None
+	
 def check_hi2_email(email):
 	J='available';I='already taken';F=email;E='unknown'
 	if _D not in F:return E
