@@ -35,7 +35,7 @@ TAKEN_SIGNALS = (
 
 DB_PATH = "fakemail_checks.db"
 
-BOT_TOKEN = ""  # <<<--- Set your bot token here
+BOT_TOKEN = "9122511489:AAEBDlnpHM5nyd3hGUSB_xufKAM_WZ5GVNE"  # <<<--- Set your bot token here
 
 
 # ============================================================
