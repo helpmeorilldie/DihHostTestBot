@@ -43,7 +43,7 @@ import threading
 try:from colorama import Fore,Style,init;init()
 except:os.system('pip install colorama');from colorama import Fore,Style,init
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+BOT_TOKEN= "8554922121:AAEjcD9bvFk-0k_S30gApSAxQqTcc4w6Drg"
 API_URL=f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 _l='Cʜᴀɴɴᴇʟ🪭'
@@ -120,124 +120,25 @@ spy30='\x1b[38;5;220m'
 reset=_P
 bold=_Q
 SUPPORTED_DOMAINS=[_W,'telegmail.com']
-RECAPTCHA_SITEKEY = os.getenv('HI2_SITEKEY') or '6LfEUPkgAAAAAKTgbMoewQkWBEQhO2VPL4QviKct'
-RECAPTCHA_CO      = os.getenv('HI2_CO')      or 'aHR0cHM6Ly9oaTIuaW46NDQz'
 RECAPTCHA_SITEKEY='6LfEUPkgAAAAAKTgbMoewQkWBEQhO2VPL4QviKct'
 RECAPTCHA_CO='aHR0cHM6Ly9oaTIuaW46NDQz'
 RECAPTCHA_V='XrIDux0s7SoNe6_IHkjGC92W'
 USER_AGENTS=['Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0','Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 OPR/108.0.0.0','Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36 Edg/123.0.0.0','Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36']
 DEFAULT_COOKIES={'__eoi':'ID=84791c9b377760ae:T=1785815548:RT=1792303549:S=AA-AfjbAwxHu8AEDm58GilHT3t8P','__gads':'ID=d35d042016429679:T=1785815548:RT=1792303548:S=ALNI_MZSbvQNM9tUxE_CmZnXbUQWGG3kdQ','__gpi':'UID=0000145fbef21f84:T=1785815548:RT=1792303549:S=ALNI_MY_LJgZNcPDvOPq2U5kNuOWvCQotQ','_ga':'GA1.1.1815008449.1785815546','_ga_02VF9D5F26':'GS2.1.s1792303540$o18$g0$t1792303540$j60$l0$h0','FCCDCF':'[null,null,null,null,null,null,[[32,"[\\"42eb93fe-68c7-4034-96db-c13bb605dd03\\",[1785815556,751000000]]"]]]','FCNEC':'[["AKsRol8RF5LPgmRao6cebT6eoNufsXC40Wwgytn794ql_B5zzX--7wmkvDU6Esk0nXehFzYvJZ2jRdoE9CPO20HK1fSnQ8aIrv0vxQGTzJXI38I3eBti2LaIXRtHZiYACNxOjS3mWLkn0GetUYHYnWDfEOvrLJkhyQ=="]]'}
 def build_session(seed_cookies=_I):
-	A=requests.Session();A.headers.update({_F:random.choice(USER_AGENTS),_X:_Z,_Y:_a,'Accept-Encoding':'gzip, deflate','Connection':'keep-alive','Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin','TE':'trailers'})
+	A=requests.Session();A.headers.update({_F:random.choice(USER_AGENTS),_X:_Z,_Y:_a,'Accept-Encoding':'gzip, deflate, br','Connection':'keep-alive','Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin','TE':'trailers'})
 	if seed_cookies:
 		for(B,C)in DEFAULT_COOKIES.items():A.cookies.set(B,C,domain=_W)
 	return A
-
-import re as _rc_re
-
-RECAPTCHA_DEBUG = 'recaptcha_debug.log'
-_RC_ANCHOR = 'https://www.google.com/recaptcha/api2/anchor'
-_RC_RELEASE = _rc_re.compile(r'/recaptcha/releases/([0-9A-Za-z._\-]+)/')
-_RC_APIBASE = _rc_re.compile(r"__recaptcha_api'\]\s*=\s*'([^']+)'")
-_RC_TOKEN = (
-    _rc_re.compile(r'id="recaptcha-token"[^>]*?value="([^"]+)"'),
-    _rc_re.compile(r'name="recaptcha-token"[^>]*?value="([^"]+)"'),
-    _rc_re.compile(r'"recaptcha-token"\s*,\s*"([^"]+)"'),
-    _rc_re.compile(r'\\x22(0[0-9A-Za-z_\-]{60,})\\x22'),
-    _rc_re.compile(r'(?<![0-9A-Za-z_\-])(0[0-9A-Za-z_\-]{80,})'),
-)
-_RC_RRESP = _rc_re.compile(r'"rresp"\s*,\s*"([^"]+)"')
-_RC_UVRESP = _rc_re.compile(r'"uvresp"\s*,\s*"([^"]+)"')
-
-
-def _rc_dump(tag, txt):
-    try:
-        with open(RECAPTCHA_DEBUG, 'a', encoding='utf-8') as f:
-            f.write("[%s] %s: %r\n" % (time.strftime('%Y-%m-%d %H:%M:%S'), tag, (txt or '')[:700]))
-    except Exception:
-        pass
-
-
-def solve_recaptcha_hi2(session, sitekey=None, co=None):
-    """Fresh reCAPTCHA token for hi2.in, or None.
-
-    anchor page -> live script version + API base + anchor token -> reload -> rresp.
-    Self-heals when Google rotates the version or switches api2 <-> enterprise.
-    """
-    sitekey = sitekey or RECAPTCHA_SITEKEY
-    co = co or RECAPTCHA_CO
-    ua = session.headers.get('User-Agent') or random.choice(USER_AGENTS)
-
-    h = {'User-Agent': ua,
-         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-         'Accept-Language': 'en-US,en;q=0.5',
-         'Accept-Encoding': 'gzip, deflate',
-         'Referer': 'https://hi2.in/'}
-
-    def _anchor(base, ver):
-        url = ('%sanchor?ar=1&k=%s&co=%s&hl=en&v=%s&size=invisible&cb=%d'
-               % (base, sitekey, co, ver, random.randint(10 ** 8, 10 ** 9)))
-        try:
-            return url, session.get(url, headers=h, timeout=12).text or ''
-        except Exception as e:
-            _rc_dump('anchor-error', str(e))
-            return url, ''
-
-    for _try in range(2):
-        anchor, page = _anchor('https://www.google.com/recaptcha/api2/', RECAPTCHA_V)
-        if not page:
-            time.sleep(0.5)
-            continue
-
-        m = _RC_APIBASE.search(page)
-        api = m.group(1) if m else 'https://www.google.com/recaptcha/api2/'
-        if '/enterprise/' in api and '/api2/' in anchor:      # key lives on the enterprise tree
-            anchor, page = _anchor(api, RECAPTCHA_V)
-
-        ver = RECAPTCHA_V
-        m = _RC_RELEASE.search(page)
-        if m:
-            ver = m.group(1)                                  # never trust the hardcoded version
-
-        tok = None
-        for rx in _RC_TOKEN:
-            m = rx.search(page)
-            if m:
-                tok = m.group(1)
-                break
-        if not tok:
-            _rc_dump('no-token-in-anchor', page)
-            time.sleep(0.5)
-            continue
-
-        post = {'User-Agent': ua, 'Accept': '*/*',
-                'Accept-Language': 'en-US,en;q=0.5',
-                'Accept-Encoding': 'gzip, deflate',
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Origin': 'https://www.google.com', 'Referer': anchor,
-                'X-Requested-With': 'XMLHttpRequest'}
-        try:
-            r = session.post(api + 'reload', headers=post, timeout=12, data={
-                'v': ver, 'reason': 'q', 'c': tok, 'k': sitekey,
-                'co': co, 'hl': 'en', 'size': 'invisible'})
-            body = r.text or ''
-            m = _RC_RRESP.search(body)
-            if m:
-                return m.group(1)
-            m = _RC_UVRESP.search(body)                       # invisible v2 wants a challenge step
-            if m:
-                r2 = session.post(api + 'userverify', headers=post, timeout=12, data={
-                    'v': ver, 'c': tok, 'k': sitekey, 'co': co,
-                    'hl': 'en', 'size': 'invisible', 'response': m.group(1)})
-                m2 = _RC_RRESP.search(r2.text or '')
-                if m2:
-                    return m2.group(1)
-            _rc_dump('reload', body)
-        except Exception as e:
-            _rc_dump('reload-error', str(e))
-        time.sleep(0.5)
-    return None
-	
+def solve_recaptcha_hi2(session):
+	F='resp","';E='recaptcha-token" value="';A=session
+	try:
+		B=f"https://www.google.com/recaptcha/api2/anchor?ar=1&k={RECAPTCHA_SITEKEY}&co={RECAPTCHA_CO}&hl=en&v={RECAPTCHA_V}&size=invisible";C=A.get(B,timeout=12,headers={_F:random.choice(USER_AGENTS),_K:_b})
+		if E not in C.text:return
+		G=C.text.split(E)[1].split('"')[0];H=f"v={RECAPTCHA_V}&reason=q&c={G}&k={RECAPTCHA_SITEKEY}&co={RECAPTCHA_CO}&hl=en&size=invisible";I={_F:random.choice(USER_AGENTS),_K:B,_c:_e,_d:'https://www.google.com'};D=A.post('https://www.google.com/recaptcha/enterprise/reload',data=H,headers=I,timeout=12)
+		if F not in D.text:return
+		return D.text.split(F)[1].split('"')[0]
+	except Exception:return
 def check_hi2_email(email):
 	J='available';I='already taken';F=email;E='unknown'
 	if _D not in F:return E
@@ -671,7 +572,7 @@ def _del(chat_id, message_id):
 
 # ── auto-cleaning of messages that are no longer important (as in V6) ──
 _TRASH, _PANEL, _CB, _LAST = {}, {}, {}, {}
-_tls = threading.Lock()
+_tl = threading.Lock()
 
 def remember(chat_id, mid):
     if mid:
@@ -1447,7 +1348,8 @@ def _admin_help_text():
         "<code>/backup</code>  <code>/restore</code>",
         "<code>/token [CODE] checks max_users [days]</code>",
         "<code>/tokens</code>  <code>/deltoken CODE</code>  <code>/tasks</code>",
-        "<code>/givechecks @username number</code>"])
+        "<code>/givechecks @username number</code>",
+        "<code>/proxies</code>  <code>/addproxy ip:port</code>"])
 
 def _userinfo_text(r):
     uid = r['user_id']; key, exp = plan_info(uid)
@@ -1868,6 +1770,18 @@ def _admin_command(uid, chat, m, text):
         with db() as con: con.execute("UPDATE users SET banned=? WHERE user_id=?", (1 if cmd == '/ban' else 0, r['user_id']))
         notice(chat, f"{E('ok')} {esc(_label(r))} ➛ {sc('banned') if cmd == '/ban' else sc('unbanned')}", ttl=10)
         log(f"{P('ban')} <b>{sc('Banned') if cmd == '/ban' else sc('Unbanned')}</b>\n{_utag_id(r['user_id'])}"); return True
+    if cmd == '/proxies':
+        notice(chat, px_status(), ttl=40); return True
+    if cmd == '/addproxy':
+        if len(a) != 1: usage('/addproxy ip:port  or  user:pass@ip:port'); return True
+        if px_add(a[0]):
+            try:
+                with open(PROXY_FILE, 'a', encoding='utf-8') as f: f.write(a[0] + "\n")
+            except Exception: pass
+            notice(chat, f"{E('ok')} {sc('Proxy added.')}", ttl=8)
+        else:
+            notice(chat, f"{E('warn')} {sc('Invalid or already in the pool.')}", ttl=8)
+        return True
     if cmd == '/msg':
         p3 = text.split(maxsplit=2)
         if len(p3) != 3: usage('/msg @username your message'); return True
@@ -2194,180 +2108,13 @@ if qrcode is None:
     print(f"{spy28}[!] qrcode missing (pip install \"qrcode[pil]\") - users will only see the UPI id{reset}")
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-#  CHECKER CORE  -  SMTP RCPT verification (replaces the reCAPTCHA POST)
-#  Public contract unchanged: check_hi2_email() -> 'taken' | 'not_taken' | 'unknown'
-#  No reCAPTCHA, no cookies, no external services. stdlib only.
-# ═══════════════════════════════════════════════════════════════════════════
-import smtplib as _smtp
-import ssl as _ssl
-import threading as _thr
-
-MX_HOST      = 'mx.checker.in'          # MX for hi2.in and telegmail.com
-HELO_NAME    = 'mx.google.com'
-SENDER       = 'postmaster@gmail.com'
-MIN_GAP      = 0.15                     # global min seconds between RCPTs
-MAX_RCPT     = 200                      # RCPTs per connection before reconnect
-MAX_TRIES    = 2
-BULK_WORKERS = 5                        # used by _bulk_job (lower to 4 if lots of unknown)
-HI2_DEBUG    = 'hi2_debug.log'
-
-FREE_WORDS = ('does not exist', 'does not exists', 'not exist',
-              'deleted his telegram', 'deleted their telegram',
-              'no such user', 'unknown user')
-TAKEN_WORDS = ('blocked by the fakemail user', 'blocked by user', 'address blocked',
-               'already exists', 'already taken', 'mailbox exists')
-THROTTLE_WORDS = ('too many', 'rate limit', 'ratelimit', 'throttl', 'slow down',
-                  'try again', 'greylist', 'temporarily')
-THROTTLE_CODES = (421, 450, 451, 452)
-
-_CTX = _ssl.create_default_context()
-_CTX.check_hostname = False
-_CTX.verify_mode = _ssl.CERT_NONE
-
-_tl = _thr.local()
-_gap_lock = _thr.Lock()
-_next_slot = [0.0]
-_pause_until = [0.0]
+# ═══ SMTP ENGINE (replaces the captcha / proxy checker) ═══
+from smtp_engine import check_hi2_email, smtp_status, px_add
+px_status = smtp_status
+BULK_WORKERS = 5
+print(f"{spy28}[i] engine: SMTP (no captcha, no proxies){reset}")
 
 
-def _hi2_dump(why, info):
-    try:
-        with open(HI2_DEBUG, 'a', encoding='utf-8') as f:
-            f.write('[%s] %s: %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), why, str(info)[:300]))
-    except Exception:
-        pass
 
-
-def _pace():
-    with _gap_lock:
-        pause = _pause_until[0] - time.time()
-    if pause > 0:
-        time.sleep(min(pause, 10))
-    with _gap_lock:
-        slot = max(time.time(), _next_slot[0])
-        _next_slot[0] = slot + MIN_GAP
-    d = slot - time.time()
-    if d > 0:
-        time.sleep(d)
-
-
-def _backoff():
-    with _gap_lock:
-        _pause_until[0] = max(_pause_until[0], time.time() + 2.0)
-
-
-def _classify(code, text):
-    """MX answers BOTH outcomes with 550 - the verdict is in the wording."""
-    t = (text or '').lower()
-    for w in FREE_WORDS:
-        if w in t:
-            return 'not_taken', '%d free: %s' % (code, text[:80])
-    for w in TAKEN_WORDS:
-        if w in t:
-            return 'taken', '%d exists: %s' % (code, text[:80])
-    if code == 250:
-        return 'taken', '250 accepted (exists)'
-    if code in THROTTLE_CODES or any(w in t for w in THROTTLE_WORDS):
-        return 'throttle', '%d throttle: %s' % (code, text[:80])
-    if code in (550, 551, 552, 553, 554):
-        return 'taken', '%d rejected: %s' % (code, text[:80])
-    return 'unknown', '%d: %s' % (code, text[:80])
-
-
-class _Sess:
-    """One reusable session per worker thread."""
-    __slots__ = ('s', 'txn', 'budget')
-
-    def __init__(self):
-        self.s = None
-        self.txn = False
-        self.budget = 0
-
-    def open(self, timeout=12):
-        self.close()
-        s = _smtp.SMTP(timeout=timeout)
-        s.connect(MX_HOST, 25)
-        s.ehlo(HELO_NAME)
-        if s.has_extn('starttls'):
-            s.starttls(context=_CTX)
-            s.ehlo(HELO_NAME)
-        self.s = s
-        self.txn = False
-        self.budget = MAX_RCPT
-
-    def close(self):
-        if self.s:
-            try:
-                self.s.docmd('QUIT')
-                self.s.close()
-            except Exception:
-                pass
-        self.s = None
-        self.txn = False
-
-
-def _sess():
-    s = getattr(_tls, 'sess', None)
-    if s is None:
-        s = _Sess()
-        _tls.sess = s
-    return s
-
-
-def _rcpt(email):
-    s = _sess()
-    try:
-        if s.s is None:
-            s.open()
-        if not s.txn:
-            code, txt = s.s.mail(SENDER)
-            if code // 100 != 2:
-                raise _smtp.SMTPSenderRefused(code, txt, SENDER)
-            s.txn = True
-        code, txt = s.s.docmd('RCPT', 'TO:<%s>' % email)
-        text = txt.decode('utf-8', 'ignore') if isinstance(txt, (bytes, bytearray)) else str(txt or '')
-        if code in (421, 452, 503) and s.txn:
-            try:
-                s.s.docmd('RSET')
-            except Exception:
-                pass
-            s.txn = False
-        s.budget -= 1
-        if s.budget <= 0:
-            s.close()
-        return _classify(code, text)
-    except Exception:
-        s.close()
-        raise
-
-
-def check_hi2_email(email):
-    """'taken' | 'not_taken' | 'unknown' - same contract as before."""
-    if not email or '@' not in email:
-        return 'unknown'
-    prefix, domain = email.split('@', 1)
-    domain = domain.lower()
-    if domain not in SUPPORTED_DOMAINS:
-        return 'unknown'
-    addr = '%s@%s' % (prefix.lower(), domain)
-    for attempt in range(MAX_TRIES):
-        _pace()
-        try:
-            verdict, why = _rcpt(addr)
-        except Exception as e:
-            _hi2_dump('error', type(e).__name__)
-            time.sleep(0.6 + attempt)
-            continue
-        if verdict in ('taken', 'not_taken'):
-            return verdict
-        _hi2_dump(verdict, why)
-        if verdict == 'throttle':
-            _backoff()
-            continue
-        time.sleep(0.4)
-    return 'unknown'
-
-print(f"{spy28}[i] checker running{reset}")
 
 run_bot()
