@@ -1,230 +1,87 @@
+#!/usr/bin/env python3
+"""
+Mail Checker - Telegram bot
+  * single + bulk availability checks for @hi2.in / @telegmail.com   (engine.py)
+  * free / premium plans, UPI QR payments with screenshot approval
+  * admin panel, broadcast, bans, tokens, referrals, tasks
+  * SQLite DB with automatic backups to a log channel + /restore
+Everything is configured through environment variables - see .env.example
+"""
 import os
 import sys
-import time
 import json
-import random
-import requests
+import time
 import threading
-from threading import Thread
-try:
-    from colorama import init as _cinit
-    _cinit()
-except Exception:
-    pass
-
-# ── tiny web server so hosting platforms see an open port (health check) ──
-try:
-    from flask import Flask, send_from_directory
-    app = Flask(__name__)
-
-    @app.route("/")
-    def home():
-        p = os.path.dirname(os.path.abspath(__file__))
-        if os.path.exists(os.path.join(p, "index.html")):
-            return send_from_directory(p, "index.html")
-        return "Erebus Hi2 Mail Checker is running", 200
-
-    @app.route("/health")
-    def health():
-        return "OK", 200
-
-    def keep_alive():
-        def _run():
-            try:
-                app.run(host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
-            except Exception as e:
-                print(f"[!] web server not started: {e}")
-        Thread(target=_run, daemon=True).start()
-except Exception:
-    def keep_alive():
-        pass
-
-# Set BOT_TOKEN in the environment. The fallback is the token from your old file:
-# it was shared in plain text, so revoke it in @BotFather and use a new one.
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8554922121:AAEjcD9bvFk-0k_S30gApSAxQqTcc4w6Drg")
-API_URL = f"https://api.telegram.org/bot{BOT_TOKEN}"
-
-
-_l='Cʜᴀɴɴᴇʟ🪭'
-_k='mode_bulk'
-_j='mode_single'
-_i='reply_markup'
-_h='parse_mode'
-_g='chat_id'
-_f='result'
-_e='application/x-www-form-urlencoded'
-_d='Origin'
-_c='Content-Type'
-_b='https://hi2.in/'
-_a='en-US,en;q=0.5'
-_Z='application/json, text/plain, */*'
-_Y='Accept-Language'
-_X='Accept'
-_W='hi2.in'
-_V='\x1b[38;5;195m'
-_U='\x1b[38;5;159m'
-_T='\x1b[38;5;117m'
-_S='\x1b[38;5;213m'
-_R='\x1b[38;5;183m'
-_Q='\x1b[1m'
-_P='\x1b[0m'
-_O='back_menu'
-_N='https://t.me/linksfromerebus'
-_M='url'
-_L='message_id'
-_K='Referer'
-_J='callback_data'
-_I=True
-_H='inline_keyboard'
-_G='not_taken'
-_F='User-Agent'
-_E='taken'
-_D='@'
-_C='id'
-_B='text'
-_A=None
-
-reset=_P
-bold=_Q
-spy1=_R
-spy2=_S
-spy3=_T
-spy4='\x1b[38;5;157m'
-spy5='\x1b[38;5;219m'
-spy6='\x1b[38;5;147m'
-spy7=_U
-spy8='\x1b[38;5;225m'
-spy9=_V
-spy10='\x1b[38;5;121m'
-spy11='\x1b[38;5;216m'
-spy12='\x1b[38;5;222m'
-spy13='\x1b[38;5;189m'
-spy14='\x1b[38;5;211m'
-spy15='\x1b[38;5;151m'
-spy16='\x1b[38;5;223m'
-spy17='\x1b[38;5;200m'
-spy18=_V
-spy19='\x1b[38;5;230m'
-spy20=_S
-spy21='\x1b[38;5;105m'
-spy22=_T
-spy23='\x1b[38;5;228m'
-spy24='\x1b[38;5;170m'
-spy25='\x1b[38;5;114m'
-spy26='\x1b[38;5;224m'
-spy27=_R
-spy28='\x1b[38;5;208m'
-spy29=_U
-spy30='\x1b[38;5;220m'
-reset=_P
-bold=_Q
-SUPPORTED_DOMAINS=[_W,'telegmail.com']
-
-SPINNER = ['◜', '◠', '◝', '◞', '◡', '◟']
-def answer_callback(callback_query_id,text=_A,show_alert=False):
-	A={'callback_query_id':callback_query_id}
-	if text:A[_B]=text;A['show_alert']=show_alert
-	try:requests.post(f"{API_URL}/answerCallbackQuery",data=A,timeout=10)
-	except Exception:0
-
-def run_bot():
-	P='bulk';O='single';N='chat';M='callback_query';F='message';G=0;C={}
-	while _I:
-		try:
-			Q=get_updates(offset=G+1)
-			for D in Q:
-				H=D.get('update_id')
-				if H and H>=G:G=H
-				if M in D:
-					E=D[M];A=E[F][N][_C];J=E[F][_L];I=E.get('data','');answer_callback(E[_C])
-					if I==_j:C[A]=O;send_single_prompt(A,J)
-					elif I==_k:C[A]=P;send_bulk_prompt(A,J)
-					elif I==_O:C.pop(A,_A);send_welcome(A)
-				elif F in D:
-					K=D[F];A=K[N][_C];B=(K.get(_B)or'').strip()
-					if B=='/start'or B=='/help':C.pop(A,_A);send_welcome(A);continue
-					if not B or B.startswith('/'):continue
-					L=C.get(A)
-					if L==O:process_single(A,B)
-					elif L==P:process_bulk(A,B)
-					else:send_welcome(A)
-			time.sleep(0.1)
-		except KeyboardInterrupt:print(f"\n{spy28}[!] shutdown{reset}");break
-		except Exception as R:print(f"{spy28}[!] error: {R}{reset}");time.sleep(4)
-def _banner(): print(f"""
-{spy1}{bold}
-    ╭─────────────────────────────╮
-    │                             │
-    │      Hɪ2 Mᴀɪʟ Cʜᴇᴄᴋᴇʀ       │
-    │                             │
-    ╰─────────────────────────────╯
-
-    ⌁ Sᴛᴀᴛᴜs     : {spy4}Rᴜɴɴɪɴɢ{spy1}
-    ⌁ Cʜᴀɴɴᴇʟ    : {spy2}@Noxmirage{spy1}
-    ⌁ Iɴᴛᴇʀꜰᴀᴄᴇ  : Tᴇʟᴇɢʀᴀᴍ Bᴏᴛ
-
-    ╭──────────────────────────────╮
-      ◈ Sʏꜱᴛᴇᴍ Iɴɪᴛɪᴀʟɪᴢᴇᴅ
-      ◈ Wᴀɪᴛɪɴɢ Fᴏʀ Iɴᴄᴏᴍɪɴɢ Uᴘᴅᴀᴛᴇs
-    ╰──────────────────────────────╯
-{reset}""")
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  EREBUS UI + ACCOUNTS LAYER  (same UI kit as botV6.py)
-#  The checking engine (solve_recaptcha_hi2 / check_hi2_email) and the
-#  run_bot() loop above are NOT edited. Everything below only changes how the
-
-#  bot looks, and adds limits / premium / admin / logging around them.
-# ═══════════════════════════════════════════════════════════════════════════
 import re as _re
 import html as _html
 import queue as _queue
 import sqlite3
+import secrets as _secrets
 import contextlib as _ctx
 import datetime as _dt
 from io import BytesIO
 from urllib.parse import quote as _quote
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import requests
+
 try:
     import qrcode
 except Exception:
-    os.system(f'"{sys.executable}" -m pip install "qrcode[pil]"')
+    qrcode = None
+
+import engine
+from engine import check_hi2_email, SUPPORTED_DOMAINS
+
+# ─────────────────────────── CONFIG (environment) ──────────────────────────
+def _env_int(name, default=0):
     try:
-        import qrcode
-    except Exception:
-        qrcode = None
+        return int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
 
-# ─────────────────────────── CONFIG — EDIT THESE ───────────────────────────
-OWNER_ID    = 6592441427          # your numeric Telegram id (admin)
-ADMIN_IDS   = []                                       # optional extra admin ids
-LOG_CHANNEL = "-1004331130989"            # e.g. -1001234567890  (bot must be admin there)
-UPI_ID      = os.getenv("UPI_ID", "Ahmadammar@fam")    # same UPI as botV6
-UPI_NAME    = os.getenv("UPI_NAME", "Erebus Premium")
-DB_PATH     = os.getenv("DB_PATH", "erebus_checker.sqlite3")
+BOT_TOKEN   = os.getenv("BOT_TOKEN", "").strip()
+API_URL     = f"https://api.telegram.org/bot{BOT_TOKEN}"
+OWNER_ID    = _env_int("OWNER_ID")                           # your numeric Telegram id (admin)
+ADMIN_IDS   = [int(x) for x in _re.split(r"[,\s]+", os.getenv("ADMIN_IDS", "")) if x.strip().lstrip('-').isdigit()]
+LOG_CHANNEL = _env_int("LOG_CHANNEL") or None                # e.g. -1001234567890 (bot must be admin there)
+UPI_ID      = os.getenv("UPI_ID", "").strip()                # YOUR upi id - payments are disabled if empty
+UPI_NAME    = os.getenv("UPI_NAME", "Premium")
+DB_PATH     = os.getenv("DB_PATH", "checker.sqlite3")
 EMOJI_FILE  = os.getenv("EMOJI_FILE", "emoji_ids.json")
-USE_CUSTOM_EMOJI = os.getenv("USE_CUSTOM_EMOJI", "1") == "1"   # set 0 if animated emojis fail
+USE_CUSTOM_EMOJI = os.getenv("USE_CUSTOM_EMOJI", "0") == "1"  # animated emojis need a bot that may use them
 
-FREE_DAILY  = 40      # free checks per day
-BULK_MAX    = 500     # emails per bulk request (checked in chunks with cooldowns)
-CHUNK_SIZE          = 20    # emails per chunk
-CHUNK_COOLDOWN      = 5     # seconds of cooldown after every chunk of 20 (free / premium)
+BOT_TITLE      = os.getenv("BOT_TITLE", "Hi2 Mail Checker")
+CREDIT         = os.getenv("CREDIT", "")                     # optional footer line on menus
+SUPPORT_HANDLE = os.getenv("SUPPORT_HANDLE", "")             # shown on rejected payments, e.g. @yourname
+CHANNEL_URL    = os.getenv("CHANNEL_URL", "")                # "Updates" button (hidden if empty)
+CHANNEL_HANDLE = os.getenv("CHANNEL_HANDLE", "")             # shown in bulk summary, e.g. @yourchannel
+
+FREE_DAILY  = _env_int("FREE_DAILY", 40)      # free checks per day
+BULK_MAX    = _env_int("BULK_MAX", 500)       # emails per bulk request
+BULK_WORKERS = _env_int("BULK_WORKERS", 5)    # parallel checks inside one bulk request
+CHUNK_SIZE          = 20    # emails per chunk (one message per chunk)
+CHUNK_COOLDOWN      = 5     # seconds of cooldown after every chunk (free / premium)
 LONG_COOLDOWN_EVERY = 60    # after every 60 mails ...
-LONG_COOLDOWN       = 10    # ... cooldown of 10 seconds instead (free / premium)
+LONG_COOLDOWN       = 10    # ... cooldown of this many seconds instead (free / premium)
 UNL_COOLDOWN_EVERY  = 100   # unlimited users: cooldown only after every 100 mails
-UNL_COOLDOWN        = 10    # unlimited users: cooldown seconds
-BACKUP_EVERY        = 30 * 60   # automatic database backup to the log channel (seconds)
-MAX_PENDING = 3       # pending payment screenshots per user
+UNL_COOLDOWN        = 10
+BACKUP_EVERY = 30 * 60      # automatic database backup to the log channel (seconds)
+MAX_PENDING = 3             # pending payment screenshots per user
+REF_BONUS   = _env_int("REF_BONUS", 40)   # bonus checks per new user who joins via a referral link
 PLANS = {             # key: name, checks/day (None = unlimited), days, price in INR
     'p100': {'name': 'Premium 100',       'limit': 100,  'days': 7, 'price': 21},
     'p200': {'name': 'Premium 200',       'limit': 200,  'days': 7, 'price': 31},
     'unl':  {'name': 'Premium Unlimited', 'limit': None, 'days': 7, 'price': 49},
 }
-CHANNEL_URL = 'https://t.me/linksfromerebus'
-try:    LOG_CHANNEL = int(LOG_CHANNEL)
-except Exception: pass
-if LOG_CHANNEL == 0: LOG_CHANNEL = None
 
-# ─────────────────────────── UI KIT (copied from botV6) ────────────────────
+SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+spy28, reset = "\033[96m", "\033[0m"
+
+def _credit():
+    return ["", esc(CREDIT)] if CREDIT else []
+
+# ─────────────────────────── UI KIT ────────────────────────────────────────
 _SMALL_CAPS = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ᴀʙᴄᴅᴇғɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ")
 
 def sc(text):
@@ -331,6 +188,11 @@ def _call(method, data=None, files=None, timeout=20):
 
 def _desc(r): return str(r.get('description', '')).lower()
 
+def answer_callback(cb_id, text=None, alert=False):
+    if not cb_id: return
+    _call('answerCallbackQuery', {'callback_query_id': cb_id, 'text': text,
+                                  'show_alert': 'true' if alert else None}, timeout=10)
+
 def send_message(chat_id, text, parse_mode='HTML', reply_markup=None, **kw):
     d = {'chat_id': chat_id, 'text': text, 'parse_mode': parse_mode,
          'link_preview_options': json.dumps({'is_disabled': True})}
@@ -379,7 +241,7 @@ def send_document(chat_id, filename, content, caption=''):
 def _del(chat_id, message_id):
     _call('deleteMessage', {'chat_id': chat_id, 'message_id': message_id}, timeout=10)
 
-# ── auto-cleaning of messages that are no longer important (as in V6) ──
+# ── auto-cleaning of messages that are no longer important ──
 _TRASH, _PANEL, _CB, _LAST = {}, {}, {}, {}
 _tl = threading.Lock()
 
@@ -573,7 +435,7 @@ def pending_payments(uid=None):
         if uid is None: return con.execute("SELECT COUNT(*) n FROM payments WHERE status='pending'").fetchone()['n']
         return con.execute("SELECT COUNT(*) n FROM payments WHERE user_id=? AND status='pending'", (uid,)).fetchone()['n']
 
-# ─────────────────────────── channel logging queue ─────────────────────────
+# ─────────────────────────── channel logging queue + backups ───────────────
 _LOGQ = _queue.Queue()
 def log(text):
     if LOG_CHANNEL: _LOGQ.put(('m', text))
@@ -611,7 +473,7 @@ def backup_now(reason='backup', chat_id=None):
         with open(tmp, 'rb') as f: data = f.read()
         os.remove(tmp)
         stamp = _dt.datetime.now(_IST).strftime('%Y%m%d_%H%M')
-        name = f'erebus_backup_{stamp}.sqlite3'
+        name = f'checker_backup_{stamp}.sqlite3'
         cap = (f"💾 <b>{sc('Database backup')}</b> ‣ {esc(reason)}\n"
                f"{P('calendar')} {_fmt(_now())}\n{P('box')} {len(data) // 1024} KB")
         log_doc(name, data, cap)
@@ -648,10 +510,9 @@ def restore_from_bytes(data):
                 return False, 'The file is corrupted.'
             names = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not {'users', 'premium', 'usage_daily', 'payments'} <= names:
-                return False, 'This is not an Erebus backup file.'
-            # safety copy of the current data first
+                return False, 'This is not a backup file of this bot.'
             cur = sqlite3.connect(DB_PATH); sf = sqlite3.connect(DB_PATH + '.before_restore')
-            cur.backup(sf); sf.close(); cur.close()
+            cur.backup(sf); sf.close(); cur.close()          # safety copy of the current data first
             dst = sqlite3.connect(DB_PATH, timeout=30)
             try: src.backup(dst)
             finally: dst.close()
@@ -705,6 +566,17 @@ def check_report_text():
     lines += ["", f"{E('time')} {sc('Updated')} {_fmt(now)}"]
     return "\n".join(lines)
 
+def smtp_report():
+    """Admin /smtp: is the checker back-end reachable from this host?"""
+    lines = [bq(f"{E('stats')} {sc('Checker status')} ({esc(engine.MODE_NAME)})"), ""]
+    for ok, label, detail in engine.diagnose():
+        lines.append(f"{E('ok') if ok else E('err')} <code>{esc(label)}</code> ➛ {esc(detail)}")
+    lines += [SEP, row('bolt', 'Rate', f"{engine.SMTP_RATE:g}/s"),
+              row('ok', 'Answered', engine.STATS['ok']), row('warn', 'Unknown', engine.STATS['fail'])]
+    if engine.STATS['last_err']:
+        lines.append(row('err', 'Last Error', f"<code>{esc(engine.STATS['last_err'])}</code>"))
+    return "\n".join(lines)
+
 # ─────────────────────────── users: register / export ──────────────────────
 def register(frm, ref=None):
     uid = frm.get('id')
@@ -748,8 +620,8 @@ def users_csv():
 def export_users(chat_id):
     csv_, n = users_csv()
     cap = f"{P('group')} <b>{sc('All users')}</b> ‣ {n}"
-    send_document(chat_id, 'erebus_users.csv', csv_, cap)
-    log_doc('erebus_users.csv', csv_, cap)
+    send_document(chat_id, 'users.csv', csv_, cap)
+    log_doc('users.csv', csv_, cap)
 
 # ─────────────────────────── screens ───────────────────────────────────────
 def _lim_txt(uid):
@@ -764,15 +636,14 @@ def home_text(uid, name):
     else:             plan = sc('Free')
     return "\n".join([
         bq(f"{E('user')} {sc('Welcome')}, {esc(name or 'friend')}"),
-        head('title', 'Hi2 Mail Checker', ' ❗️'),
+        head('title', BOT_TITLE, ' ❗️'),
         "",
         row('star', 'Plan', plan),
         row('mail', 'Today', _lim_txt(uid)),
         row('box', 'Bulk Limit', f"{BULK_MAX} / {sc('batch')}"),
         SEP,
         f"{E('bolt')} {sc('Pick a mode to start checking')}",
-        "", "Bʏ ‣ 𝑯𝒂𝒛𝒆 @Noxmirage",
-    ])
+    ] + _credit())
 
 def home_kb(uid):
     rows = [
@@ -780,8 +651,8 @@ def home_kb(uid):
         [btn('My Premium', 'star', callback_data='mypremium'), btn('My Statistics', 'stats', callback_data='mystats')],
         [btn('Buy Premium', 'pay', style='primary', callback_data='buy')],
         [btn('Redeem', 'bolt', callback_data='redeem'), btn('Free Checks', 'party', callback_data='free')],
-        [btn('Updates', 'channel', url=CHANNEL_URL)],
     ]
+    if CHANNEL_URL: rows.append([btn('Updates', 'channel', url=CHANNEL_URL)])
     if is_admin(uid): rows.append([btn('Admin Panel', 'admin', callback_data='admin')])
     return kb(*rows)
 
@@ -810,8 +681,7 @@ def send_single_prompt(chat_id, message_id=None):
         row('mail', 'Today', _lim_txt(chat_id)),
         SEP,
         f"{E('bolt')} {sc('Your request is processed after you submit your input.')}",
-        "", "Bʏ ‣ 𝑯𝒂𝒛𝒆 @Noxmirage",
-    ])
+    ] + _credit())
     markup = back_kb()
     if message_id: _edit_raw(chat_id, message_id, text, markup)
     else: send_message(chat_id, text, reply_markup=markup)
@@ -828,8 +698,7 @@ def send_bulk_prompt(chat_id, message_id=None):
         SEP,
         f"{E('bolt')} {sc('Your request is processed after you submit your input.')}",
         f"{E('pin')} {sc('Use /start to return to the main menu.')}",
-        "", "Bʏ ‣ 𝑯𝒂𝒛𝒆 @Noxmirage",
-    ])
+    ] + _credit())
     markup = back_kb()
     if message_id: _edit_raw(chat_id, message_id, text, markup)
     else: send_message(chat_id, text, reply_markup=markup)
@@ -894,7 +763,7 @@ def _my_premium_text(uid):
         SEP, f"{E('star')} {sc('Go premium for 100, 200 or unlimited checks a day.')}",
     ]), False
 
-# ─────────────────────────── checking UI (engine untouched) ────────────────
+# ─────────────────────────── checking UI ───────────────────────────────────
 _STATUS = {'taken': ('err', 'Tᴀᴋᴇɴ'), 'not_taken': ('ok', 'Nᴏᴛ Tᴀᴋᴇɴ')}
 
 def animate_check(chat_id, email, stop_event, frames_per_sec=0.5):
@@ -925,7 +794,7 @@ def _release(uid):
     with _bl: _BUSY.discard(uid)
 
 def _result_kb():
-    return back_kb([btn('Channel', 'channel', url=CHANNEL_URL)])
+    return back_kb(*([[btn('Channel', 'channel', url=CHANNEL_URL)]] if CHANNEL_URL else []))
 
 def _single_job(chat, email):
     try:
@@ -950,6 +819,8 @@ def _single_job(chat, email):
     finally:
         _release(chat)
 
+_LOCAL_RE = _re.compile(r'[a-z0-9][a-z0-9._%+-]{0,63}')
+
 def process_single(chat_id, raw_input):
     tidy_last(chat_id)
     A = (raw_input or '').strip().lower()
@@ -963,21 +834,23 @@ def process_single(chat_id, raw_input):
                 "<code>" + ", ".join('@' + x for x in SUPPORTED_DOMAINS) + "</code>"]),
                 reply_markup=back_kb())
             return
-        email = f"{h}@{d}"
     else:
-        email = f"{A}@hi2.in"
+        h, d = A, SUPPORTED_DOMAINS[0]
+    if not _LOCAL_RE.fullmatch(h):               # also blocks spaces / newlines (keeps SMTP commands clean)
+        return notice(chat_id, "\n".join([
+            bq(f"{E('err')} {sc('Invalid username')}"), "",
+            sc('Use letters, numbers and . _ % + - only (max 64).')]), ttl=10, reply_markup=back_kb())
+    email = f"{h}@{d}"
     rem = remaining(chat_id)
     if rem is not None and rem < 1: return send_limit(chat_id)
     if not _acquire(chat_id):
         return notice(chat_id, f"{E('warn')} {sc('Your previous check is still running, please wait.')}", ttl=6)
     threading.Thread(target=_single_job, args=(chat_id, email), daemon=True).start()
 
-def _bulk_render(lines, header_extra=''):
-    return "\n".join([bq(f"{E('stats')} {sc('Availability report')} 💐"), ""] + lines + ([header_extra] if header_extra else []))
-
 def _cooldown_secs(done, total, unlimited):
     """Cooldown to apply after `done` mails of `total` (0 = none).
-    Free/premium: 10s after every 20, 20s after every 60.  Unlimited: 20s after every 100."""
+    Free/premium: CHUNK_COOLDOWN after every CHUNK_SIZE, LONG_COOLDOWN after every LONG_COOLDOWN_EVERY.
+    Unlimited: UNL_COOLDOWN after every UNL_COOLDOWN_EVERY."""
     if done >= total: return 0
     if unlimited:
         return UNL_COOLDOWN if done % UNL_COOLDOWN_EVERY == 0 else 0
@@ -986,10 +859,11 @@ def _cooldown_secs(done, total, unlimited):
     return 0
 
 def _bulk_job(chat, items):
+    pool = None
     try:
         n = len(items); unlimited = user_limit(chat) is None
         from concurrent.futures import ThreadPoolExecutor
-        pool = ThreadPoolExecutor(BULK_WORKERS); futs = {}
+        pool = ThreadPoolExecutor(max(1, BULK_WORKERS)); futs = {}
         cnt = {'t': 0, 'f': 0, 'u': 0}; all_lines = []; chunk_lines = []; mid = None
         parts = (n + CHUNK_SIZE - 1) // CHUNK_SIZE
 
@@ -1003,7 +877,6 @@ def _bulk_job(chat, items):
             cur = f"{E('spin')} <b>{sc('Checking')}</b> ➛ <code>{esc(em)}</code> ({i}/{n})"
             if (i - 1) % CHUNK_SIZE == 0:                      # new chunk -> check its mails in parallel
                 for j in range(i, min(i + CHUNK_SIZE, n + 1)): futs[j] = pool.submit(check_hi2_email, items[j - 1])
-            if (i - 1) % CHUNK_SIZE == 0:                      # new chunk -> new message
                 chunk_lines = []; mid = send_message(chat, render(part, cur))
             elif mid:
                 _edit_raw(chat, mid, render(part, cur))
@@ -1044,8 +917,8 @@ def _bulk_job(chat, items):
             row('ok', 'Total Checked', n),
             row('err', 'Taken', cnt['t']) + "  ·  " + row('ok', 'Free', cnt['f']),
             row('bolt', 'Left Today', '∞' if rem is None else rem),
-            row('channel', 'Channel', '@ErebusRedirect'),
-        ] + ([f"{E('warn')} {sc('Unknown results are not counted against your limit.')}"] if cnt['u'] else []))
+        ] + ([row('channel', 'Channel', esc(CHANNEL_HANDLE))] if CHANNEL_HANDLE else [])
+          + ([f"{E('warn')} {sc('Unknown results are not counted against your limit.')}"] if cnt['u'] else []))
         send_message(chat, final, reply_markup=_result_kb())
         body = ''
         for l in all_lines:
@@ -1055,13 +928,14 @@ def _bulk_job(chat, items):
     except Exception as ex:
         print(f"{spy28}[!] bulk job: {ex}{reset}")
     finally:
-        try: pool.shutdown(wait=False)
+        try:
+            if pool: pool.shutdown(wait=False)
         except Exception: pass
         _release(chat)
 
 def _bulk_pattern():
     doms = '|'.join(_re.escape(d) for d in SUPPORTED_DOMAINS)
-    return _re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}@(?:' + doms + r')$')
+    return _re.compile(r'[a-z0-9][a-z0-9._%+-]{0,63}@(?:' + doms + r')')
 
 def _bulk_rejected(C, bad):
     lines = [bq(f"{E('err')} {sc('Wrong format')}"), "",
@@ -1080,7 +954,7 @@ def process_bulk(chat_id, text):
     C = chat_id
     tokens = [t for t in _re.split(r'[,\s]+', (text or '').strip().lower()) if t]
     pat = _bulk_pattern()
-    bad = [t for t in tokens if not pat.match(t)]
+    bad = [t for t in tokens if not pat.fullmatch(t)]
     if not tokens or bad:                      # anything outside name@hi2.in / name@telegmail.com -> rewrite
         with _tl: _LAST.pop(C, None)           # keep their message so they can edit it
         return _bulk_rejected(C, bad)
@@ -1141,7 +1015,7 @@ def _admin_stats_text():
 
 def _restore_prompt():
     return "\n".join([bq(f"{E('lock')} {sc('Restore backup')}"), "",
-        f"{E('pin')} {sc('Send the backup file (erebus_backup_*.sqlite3) as a document now.')}",
+        f"{E('pin')} {sc('Send the backup file (checker_backup_*.sqlite3) as a document now.')}",
         f"{E('warn')} {sc('This replaces the current database. A safety copy is kept on the server.')}",
         sc('Send /cancel to stop.')])
 
@@ -1177,14 +1051,13 @@ def _pay_caption(pid, verdict=''):
         p = con.execute("SELECT * FROM payments WHERE id=?", (pid,)).fetchone()
         u = con.execute("SELECT * FROM users WHERE user_id=?", (p['user_id'],)).fetchone()
     handle = f"@{u['username']}" if u and u['username'] else 'no username'
-    t = "\n".join([
+    return "\n".join([
         bq(f"{E('pay')} {sc('New payment request')} #{pid}"), "",
         row('user', 'User', f"{esc(u['name'] if u else '')} ({esc(handle)})"),
         row('id', 'ID', f"<code>{p['user_id']}</code>"),
         row('box', 'Plan', sc(PLANS[p['plan']]['name']) + f" ({p['days']} {sc('days')})"),
         row('money', 'Amount', f"₹{p['amount']}"), SEP,
         verdict or sc('Check the screenshot, then approve or reject.')])
-    return t
 
 def _pay_submit(uid, chat, m, st):
     key = st['plan']; p = PLANS[key]; fid = m['photo'][-1]['file_id']
@@ -1230,9 +1103,9 @@ def _review(cb, approve):
             f"{sc(PLANS[p['plan']]['name'])} · ₹{p['amount']} · {sc('until')} {_dshort(exp)}")
         threading.Thread(target=backup_now, args=('payment',), daemon=True).start()
     else:
-        ok = bool(send_message(target, "\n".join([
-            bq(f"{E('err')} {sc('Payment rejected')}"), "", sc('Your payment could not be verified.'),
-            f"{sc('If you think this is a mistake, contact')} @Noxmirage"]), reply_markup=back_kb()))
+        lines = [bq(f"{E('err')} {sc('Payment rejected')}"), "", sc('Your payment could not be verified.')]
+        if SUPPORT_HANDLE: lines.append(f"{sc('If you think this is a mistake, contact')} {esc(SUPPORT_HANDLE)}")
+        ok = bool(send_message(target, "\n".join(lines), reply_markup=back_kb()))
         verdict = f"{E('err')} <b>{sc('Rejected')}</b>"
         log(f"{P('err')} <b>{sc('Payment rejected')}</b> #{pid}\n{_utag_id(target)}")
     if not ok: verdict += f"\n{E('warn')} {sc('User could not be notified.')}"
@@ -1267,12 +1140,10 @@ def _broadcast_job(admin_chat, src, status_mid):
     _del(*src)
     log(f"{P('channel')} <b>{sc('Broadcast finished')}</b>\n{P('ok')} {sent} · {P('err')} {failed} · {P('group')} {n}")
 
-# ─────────────────────────── update interceptor ────────────────────────────
-STATE = {}      # uid -> {'k': ...}   multi-step flows (payment screenshot, broadcast, message one user)
+# ─────────────────────────── multi-step state ──────────────────────────────
+STATE = {}      # uid -> {'k': ...}   payment screenshot, broadcast, message one user, redeem, tokens, tasks ...
 
 # ═══════════ FREE CHECKS: redeem tokens · referrals · tasks ═══════════
-import secrets as _secrets
-REF_BONUS = 40          # bonus checks the referrer gets for every new user who joins via their link
 _BOT_USER = {}
 _RFAIL = {}             # uid -> timestamps of wrong redeem codes
 
@@ -1469,7 +1340,7 @@ def _review_task(cb, approve):
         status = 'approved' if (approve and not dup) else 'rejected'
         done = con.execute("UPDATE task_subs SET status=?, reviewed_at=? WHERE id=? AND status='pending'",
                            (status, _now(), sid)).rowcount if s else 0
-        if done and status == 'approved':
+        if done and status == 'approved' and t:
             con.execute("UPDATE users SET bonus=COALESCE(bonus,0)+? WHERE user_id=?", (t['reward'], s['user_id']))
     if not done: return answer_callback(cb['id'], 'Already reviewed.', True)
     target = s['user_id']
@@ -1487,7 +1358,7 @@ def _review_task(cb, approve):
     if not ok: verdict += f"\n{E('warn')} {sc('User could not be notified.')}"
     msg = cb.get('message') or {}
     _call('editMessageCaption', {'chat_id': msg['chat']['id'], 'message_id': msg['message_id'],
-          'caption': _plainify(_task_caption(sid, verdict)), 'parse_mode': 'HTML',
+          'caption': _task_caption(sid, verdict), 'parse_mode': 'HTML',
           'reply_markup': json.dumps({'inline_keyboard': []})})
     answer_callback(cb['id'], 'Done.')
 
@@ -1501,14 +1372,15 @@ def admin_tasks_screen():
     rows += [[btn('Add Task', 'ok', style='success', callback_data='atkadd')], [btn('Admin Panel', 'admin', callback_data='admin')]]
     return "\n".join(lines), kb(*rows)
 
-def _resolve_msg(uid_token):
-    r = find_user(uid_token); return r
-
+# ─────────────────────────── admin commands ────────────────────────────────
 def _admin_command(uid, chat, m, text):
     parts = text.split(); cmd = parts[0].split('@')[0].lower(); a = parts[1:]
-    tidy(chat, m['message_id'])
     usage = lambda s: notice(chat, "Usage: <code>" + s + "</code>", ttl=10)
     nf = lambda: notice(chat, f"{E('warn')} {sc('User not found. They must have started the bot.')}", ttl=8)
+    known = ('/admin', '/stats', '/backup', '/restore', '/token', '/tokens', '/deltoken', '/tasks', '/givechecks',
+             '/users', '/userinfo', '/premium', '/removepremium', '/setlimit', '/ban', '/unban', '/smtp', '/proxies', '/msg')
+    if cmd not in known: return False
+    tidy(chat, m['message_id'])
     if cmd == '/admin':
         show_panel(chat, admin_text(), admin_kb()); return True
     if cmd == '/stats':
@@ -1546,7 +1418,10 @@ def _admin_command(uid, chat, m, text):
         export_users(chat); return True
     if cmd == '/userinfo':
         if len(a) != 1: usage('/userinfo @username'); return True
-        r = find_user(a[0]); notice(chat, _userinfo_text(r), ttl=30) if r else nf(); return True
+        r = find_user(a[0])
+        if r: notice(chat, _userinfo_text(r), ttl=30)
+        else: nf()
+        return True
     if cmd == '/premium':
         if len(a) not in (2, 3) or not a[1].isdigit() or int(a[1]) < 1 or (len(a) == 3 and a[2] not in PLANS):
             usage('/premium @username days [p100|p200|unl]'); return True
@@ -1559,8 +1434,8 @@ def _admin_command(uid, chat, m, text):
         log(f"{P('star')} <b>{sc('Premium granted')}</b>\n{_utag_id(r['user_id'])}\n{sc(PLANS[key]['name'])} · {sc('until')} {_dshort(exp)}")
         return True
     if cmd == '/removepremium':
-        r = find_user(a[0]) if len(a) == 1 else None
         if len(a) != 1: usage('/removepremium @username'); return True
+        r = find_user(a[0])
         if not r: nf(); return True
         with db() as con: con.execute("DELETE FROM premium WHERE user_id=?", (r['user_id'],))
         notice(chat, f"{E('ok')} {sc('Premium removed for')} {esc(_label(r))}", ttl=10); return True
@@ -1570,7 +1445,8 @@ def _admin_command(uid, chat, m, text):
         if not r: nf(); return True
         v = None if a[1].lower() == 'default' else int(a[1])
         with db() as con: con.execute("UPDATE users SET custom_limit=? WHERE user_id=?", (v, r['user_id']))
-        notice(chat, f"{E('ok')} {sc('Daily limit for')} {esc(_label(r))} ➛ {f'{v}/day' if v is not None else f'default ({FREE_DAILY}/day)'}", ttl=10); return True
+        shown = f"{v}/day" if v is not None else f"default ({FREE_DAILY}/day)"
+        notice(chat, f"{E('ok')} {sc('Daily limit for')} {esc(_label(r))} ➛ {shown}", ttl=10); return True
     if cmd in ('/ban', '/unban'):
         if len(a) != 1: usage(cmd + ' @username'); return True
         r = find_user(a[0])
@@ -1682,7 +1558,9 @@ def _handle_state_message(uid, chat, m, st):
         t_, k_ = admin_tasks_screen(); show_panel(chat, t_, k_)
     # 'bcok' waits for the buttons; other messages are ignored
 
+# ─────────────────────────── callbacks ─────────────────────────────────────
 def _handle_callback(cb):
+    """True = fully handled here.  False = left for the core menu (modes / main menu)."""
     frm = cb.get('from', {}); uid = frm.get('id'); data = cb.get('data', '') or ''
     msg = cb.get('message') or {}; chat = msg.get('chat', {}).get('id'); mid = msg.get('message_id')
     register(frm)
@@ -1692,7 +1570,7 @@ def _handle_callback(cb):
         STATE.pop(uid, None)
         if chat: sweep(chat, keep=mid)
         if data == 'back_menu': _CB[chat] = (mid, bool(msg.get('photo')))
-        return False                                   # run_bot handles these exactly as before
+        return False
     admin_data = data in ('admin', 'astats', 'ausers', 'apremium', 'abroadcast', 'aexport', 'aban', 'auserinfo',
                           'amsg', 'abc_go', 'abc_no', 'acheck', 'abackup', 'arestore', 'atoken', 'atokens', 'atasks', 'atkadd') \
                  or data.startswith(('payok:', 'payno:', 'tkok:', 'tkno:', 'tkdel:', 'tokdel:'))
@@ -1707,6 +1585,9 @@ def _handle_callback(cb):
     if data == 'buy':
         STATE.pop(uid, None); sweep(chat, keep=mid); safe_edit(cb, plans_text(), plans_kb())
     elif data.startswith('plan:') and data[5:] in PLANS:
+        if not UPI_ID:
+            safe_edit(cb, "\n".join([bq(f"{E('warn')} {sc('Payments are not available right now')}"), "",
+                                     sc('Please contact the admin.')]), back_kb()); return True
         key = data[5:]; p = PLANS[key]; lim = sc('Unlimited') if p['limit'] is None else f"{p['limit']} / {sc('day')}"
         caption = "\n".join([
             bq(f"{E('pay')} {sc('Pay')} ₹{p['price']} ➛ {sc(p['name'])}"), "",
@@ -1723,7 +1604,7 @@ def _handle_callback(cb):
         remember(chat, sent); _del(chat, mid)
     elif data.startswith('paid:') and data[5:] in PLANS:
         if pending_payments(uid) >= MAX_PENDING:
-            return answer_callback(cb['id'], 'You already have pending payments. Please wait for approval.', True) or True
+            answer_callback(cb['id'], 'You already have pending payments. Please wait for approval.', True); return True
         STATE[uid] = {'k': 'shot', 'plan': data[5:]}
         remember(chat, send_message(chat, f"{E('camera')} {sc('Send your payment screenshot now as a photo.')}\n{sc('Send /cancel to stop.')}"))
     elif data == 'mypremium':
@@ -1780,9 +1661,10 @@ def _handle_callback(cb):
     elif data.startswith('tsub:') and data[5:].isdigit():
         tid = int(data[5:])
         if task_status(uid, tid) in ('approved', 'pending'):
-            return answer_callback(cb['id'], 'You already submitted this task.', True) or True
+            answer_callback(cb['id'], 'You already submitted this task.', True); return True
         with db() as con: ok_t = con.execute("SELECT 1 FROM tasks WHERE id=? AND active=1", (tid,)).fetchone()
-        if not ok_t: return answer_callback(cb['id'], 'Task is no longer available.', True) or True
+        if not ok_t:
+            answer_callback(cb['id'], 'Task is no longer available.', True); return True
         STATE[uid] = {'k': 'tshot', 'task': tid}
         remember(chat, send_message(chat, f"{E('camera')} {sc('Send your proof screenshot now as a photo.')}\n{sc('Send /cancel to stop.')}"))
     elif data == 'atoken':
@@ -1825,7 +1707,9 @@ def _handle_callback(cb):
         return False
     return True
 
+# ─────────────────────────── messages ──────────────────────────────────────
 def _handle_message(m):
+    """True = fully handled here.  False = plain text / /start for the core loop."""
     frm = m.get('from', {}); uid = frm.get('id'); chat = m.get('chat', {}).get('id')
     if not uid or m.get('chat', {}).get('type') != 'private': return True
     text = (m.get('text') or '').strip(); mid = m['message_id']
@@ -1840,9 +1724,8 @@ def _handle_message(m):
     cmd = text.split()[0].split('@')[0].lower() if text.startswith('/') else ''
     if cmd in ('/start', '/help'):
         STATE.pop(uid, None); tidy(chat, mid); sweep(chat)
-        if len(text.split()) > 1:                 # "/start payload" is not matched by run_bot -> show home here
-            send_welcome(chat); return True
-        return False                              # run_bot shows the home panel
+        MODE.pop(chat, None)
+        send_welcome(chat); return True
     if cmd == '/cancel':
         st = STATE.pop(uid, None); tidy(chat, mid); sweep(chat)
         if st and st.get('src'): _del(*st['src'])
@@ -1861,14 +1744,34 @@ def _handle_message(m):
     if st: _handle_state_message(uid, chat, m, st); return True
     if m.get('photo') or m.get('document') or m.get('sticker'):
         tidy(chat, mid); return True
-    if text and not cmd:
-        with _tl: _LAST[chat] = mid           # processed (and tidied) by process_single / process_bulk
+    if cmd:                                       # unknown command -> ignore quietly
+        tidy(chat, mid); return True
+    if text:
+        with _tl: _LAST[chat] = mid               # processed (and tidied) by process_single / process_bulk
     return False
 
-def _handle_extra(u):
-    if 'callback_query' in u: return _handle_callback(u['callback_query'])
-    if 'message' in u:        return _handle_message(u['message'])
-    return False
+# ─────────────────────────── core loop ─────────────────────────────────────
+MODE = {}       # chat -> 'single' | 'bulk'
+
+def _core_callback(cb):
+    data = cb.get('data', '') or ''; msg = cb.get('message') or {}
+    chat = msg.get('chat', {}).get('id'); mid = msg.get('message_id')
+    answer_callback(cb.get('id'))
+    if data == 'back_menu':
+        MODE.pop(chat, None); send_welcome(chat)
+    elif data == 'mode_single':
+        MODE[chat] = 'single'; _PANEL[chat] = mid; send_single_prompt(chat, mid)
+    elif data == 'mode_bulk':
+        MODE[chat] = 'bulk'; _PANEL[chat] = mid; send_bulk_prompt(chat, mid)
+
+def _core_message(m):
+    chat = m['chat']['id']; text = (m.get('text') or '').strip()
+    if not text: return
+    mode = MODE.get(chat)
+    if mode is None:                              # no mode picked yet: several tokens -> bulk, otherwise single
+        mode = 'bulk' if len([t for t in _re.split(r'[,\s]+', text) if t]) > 1 else 'single'
+    if mode == 'bulk': process_bulk(chat, text)
+    else:              process_single(chat, text)
 
 def _poll(offset=None):
     """getUpdates that reports API errors instead of silently returning nothing."""
@@ -1884,326 +1787,82 @@ def _poll(offset=None):
         time.sleep(3); return []
     return r.get('result', [])
 
-_orig_get_updates = _poll
 def get_updates(offset=None):
     keep = []
-    for u in _orig_get_updates(offset):
-        try:    consumed = _handle_extra(u)
+    for u in _poll(offset):
+        try:
+            if 'callback_query' in u: consumed = _handle_callback(u['callback_query'])
+            elif 'message' in u:      consumed = _handle_message(u['message'])
+            else:                     consumed = True
         except Exception as e:
             print(f"{spy28}[!] ui error: {e}{reset}"); consumed = True
             if 'callback_query' in u: answer_callback(u['callback_query'].get('id'), 'Something went wrong, please try again.', True)
         keep.append({'update_id': u.get('update_id')} if consumed else u)
     return keep
 
-init_db()
-if LOG_CHANNEL:
-    threading.Thread(target=_log_worker, daemon=True).start()
-    threading.Thread(target=_backup_worker, daemon=True).start()
-if not OWNER_ID:
-    print(f"{spy28}[!] OWNER_ID not set - admin panel and payment approval are disabled{reset}")
-if not LOG_CHANNEL:
-    print(f"{spy28}[!] LOG_CHANNEL not set - channel logging is off{reset}")
-if qrcode is None:
-    print(f"{spy28}[!] qrcode missing (pip install \"qrcode[pil]\") - users will only see the UPI id{reset}")
-
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-#  SMTP ENGINE  (from the fakemail_checker script)
-#  check_hi2_email(email) -> 'taken' | 'not_taken' | 'unknown'
-#  Verdicts come from the SMTP reply TEXT (both outcomes are a 550):
-#     250 Accepted ............................ exists -> taken
-#     550 ... blocked by the FakeMail User .... exists -> taken
-#     550 ... does not exist / deleted ........ free   -> not_taken
-#  No captcha, no proxies. Never raises: any problem -> 'unknown'
-#  (unknown results are not counted against a user's limit).
-# ═══════════════════════════════════════════════════════════════════════════
-import smtplib
-import socket
-try:
-    import dns.resolver
-    HAVE_DNS = True
-except Exception:
-    HAVE_DNS = False
-
-MX_HOST        = "mx.checker.in"                      # fallback when the DNS lookup fails
-SMTP_PORT      = int(os.getenv("SMTP_PORT", "25"))
-MX_OVERRIDE    = os.getenv("SMTP_MX", "")             # force one mail host (testing)
-HELO           = "mx.google.com"
-SENDER         = "postmaster@gmail.com"
-MX_TTL         = 3600
-SMTP_TIMEOUT   = 15.0
-SMTP_RETRIES   = 2
-SMTP_RATE      = float(os.getenv("SMTP_RATE", "6"))   # RCPTs per second, all users combined
-MAX_PER_CONN   = 250                                  # RCPTs before a session reconnects
-POOL_PER_DOMAIN = int(os.getenv("SMTP_POOL", "4"))    # parallel SMTP sessions per domain
-IDLE_MAX       = 25                                   # idle seconds before a session reconnects
-ACQUIRE_WAIT   = 90                                   # max seconds to wait for a free session
-DOWN_AFTER     = 4                                    # consecutive connect failures -> engine "down"
-DOWN_FOR       = 45                                   # seconds the engine answers 'unknown' instantly
-SMTP_DEBUG     = os.getenv("SMTP_DEBUG_FILE", "smtp_debug.log")   # unrecognised replies are saved here
-
-# Optional API fallback. It CREATES the address when it is free (side effect) -> OFF by default.
-USE_API_FALLBACK = os.getenv("USE_API_FALLBACK", "0") == "1"
-MAILGEN      = "https://mailgen-65ww.onrender.com/generate"
-MAILGEN_KEY  = os.getenv("MAILGEN_KEY", "")
-DOMAIN_ID    = {"hi2.in": "1", "telegmail.com": "2"}
-
-_EMAIL_RE = _re.compile(r"^[a-z0-9][a-z0-9._%+\-]{0,63}@(hi2\.in|telegmail\.com)$", _re.I)
-FREE_SIGNALS = ("does not exist", "does not exists", "not exist", "deleted his telegram",
-                "deleted their telegram", "no such user", "unknown user")
-TAKEN_SIGNALS = ("blocked by the fakemail user", "blocked by user", "address blocked",
-                 "already exists", "already taken", "mailbox exists")
-THROTTLE_SIGNALS = ("too many", "rate limit", "ratelimit", "throttl", "slow down",
-                    "try again", "greylist", "temporarily")
-THROTTLE_CODES = {421, 450, 451, 452}
-
-SMTP_STATS = {"taken": 0, "not_taken": 0, "unknown": 0, "throttled": 0, "conn_fail": 0}
-_ss_lock = threading.Lock()
-_PROBE = {"ok": None, "msg": "not tested yet", "ts": 0}
-
-def _bump(k):
-    with _ss_lock: SMTP_STATS[k] = SMTP_STATS.get(k, 0) + 1
-
-def _smtp_dump(why, code, text):
-    try:
-        with open(SMTP_DEBUG, "a", encoding="utf-8") as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {why} code={code} text={str(text)[:300]!r}\n")
-    except Exception:
-        pass
-
-class ConnectFail(Exception):
-    """could not open an SMTP session (port blocked / host down / timeout)"""
-
-# ── MX lookup ──
-_mx_cache, _mx_lock = {}, threading.Lock()
-def resolve_mx(domain):
-    if MX_OVERRIDE: return MX_OVERRIDE
-    now_ = time.time()
-    with _mx_lock:
-        hit = _mx_cache.get(domain)
-        if hit and hit[1] > now_: return hit[0]
-    mx = None
-    if HAVE_DNS:
-        try:
-            res = dns.resolver.Resolver(configure=True); res.timeout, res.lifetime = 4, 4
-            ans = sorted(res.resolve(domain, "MX"), key=lambda r: r.preference)
-            mx = str(ans[0].exchange).rstrip(".") if ans else None
-        except Exception:
-            mx = None
-    mx = mx or MX_HOST
-    with _mx_lock: _mx_cache[domain] = (mx, now_ + MX_TTL)
-    return mx
-
-# ── verdict ──
-def classify(code, text):
-    """-> (status, how)   status: TAKEN / AVAILABLE / THROTTLE / UNKNOWN"""
-    t = (text or "").lower()
-    for sig in FREE_SIGNALS:
-        if sig in t: return "AVAILABLE", "signal"
-    for sig in TAKEN_SIGNALS:
-        if sig in t: return "TAKEN", "signal"
-    if code == 250: return "TAKEN", "signal"
-    if code in THROTTLE_CODES or any(s in t for s in THROTTLE_SIGNALS): return "THROTTLE", "signal"
-    if code in (550, 551, 552, 553, 554): return "TAKEN", "fallback"     # unknown 5xx wording
-    return "UNKNOWN", "signal"
-
-# ── global pacing ──
-class Pacer:
-    def __init__(self, per_sec):
-        self.interval = 1.0 / per_sec if per_sec > 0 else 0.0
-        self.lock = threading.Lock(); self.next_slot = time.time(); self.pause_until = 0.0; self.strikes = 0
-    def wait(self):
-        with self.lock: pause = self.pause_until - time.time()
-        if pause > 0: time.sleep(min(pause, 60))
-        if not self.interval: return
-        with self.lock:
-            slot = max(time.time(), self.next_slot); self.next_slot = slot + self.interval
-        d = slot - time.time()
-        if d > 0: time.sleep(d)
-    def penalise(self):
-        with self.lock:
-            self.strikes = min(self.strikes + 1, 6); back = min(2 ** self.strikes, 60)
-            self.pause_until = max(self.pause_until, time.time() + back)
-        return back
-    def reward(self):
-        with self.lock:
-            if self.strikes: self.strikes -= 1
-
-# ── one reusable SMTP session ──
-class Session:
-    def __init__(self, domain):
-        self.domain = domain; self.smtp = None; self.in_txn = False; self.budget = 0; self.last = 0.0
-    def open(self):
-        self.close()
-        try:
-            s = smtplib.SMTP(timeout=SMTP_TIMEOUT)
-            s.connect(resolve_mx(self.domain), SMTP_PORT)
-            s.ehlo(HELO)
-            if s.has_extn("starttls"):
-                s.starttls(); s.ehlo(HELO)
-        except Exception as e:
-            raise ConnectFail(f"{type(e).__name__}: {e}")
-        self.smtp = s; self.in_txn = False; self.budget = MAX_PER_CONN; self.last = time.time()
-    def close(self):
-        if self.smtp:
-            try: self.smtp.docmd("QUIT"); self.smtp.close()
-            except Exception: pass
-        self.smtp = None; self.in_txn = False
-    def _new_txn(self):
-        code, txt = self.smtp.mail(SENDER)
-        if code // 100 != 2: raise smtplib.SMTPSenderRefused(code, txt, SENDER)
-        self.in_txn = True
-    def rcpt(self, email):
-        if self.smtp is not None and time.time() - self.last > IDLE_MAX: self.close()   # stale -> reconnect
-        if self.smtp is None: self.open()
-        if not self.in_txn: self._new_txn()
-        code, txt = self.smtp.docmd("RCPT", f"TO:<{email}>")
-        text = txt.decode(errors="ignore") if isinstance(txt, bytes) else str(txt or "")
-        self.last = time.time()
-        if code == 421: self.close()
-        elif code in (452, 503) and self.in_txn:
-            try: self.smtp.docmd("RSET")
-            except Exception: pass
-            self.in_txn = False
-        self.budget -= 1
-        if self.budget <= 0: self.close()
-        return code, text
-
-class _SessionPool:
-    def __init__(self):
-        self.cv = threading.Condition(); self.idle = {}; self.count = {}
-    def acquire(self, domain):
-        end = time.time() + ACQUIRE_WAIT
-        with self.cv:
-            while True:
-                lst = self.idle.get(domain)
-                if lst: return lst.pop()
-                if self.count.get(domain, 0) < POOL_PER_DOMAIN:
-                    self.count[domain] = self.count.get(domain, 0) + 1
-                    return Session(domain)
-                if time.time() > end: return None
-                self.cv.wait(timeout=1)
-    def release(self, domain, sess):
-        with self.cv:
-            self.idle.setdefault(domain, []).append(sess); self.cv.notify()
-
-_spool = _SessionPool()
-_pacer = Pacer(SMTP_RATE)
-_down = {"until": 0.0, "fails": 0}; _dl = threading.Lock()
-
-def _engine_down(): return time.time() < _down["until"]
-def _conn_fail():
-    _bump("conn_fail")
-    with _dl:
-        _down["fails"] += 1
-        if _down["fails"] >= DOWN_AFTER: _down["until"] = time.time() + DOWN_FOR; _down["fails"] = 0
-def _conn_ok():
-    with _dl: _down["fails"] = 0; _down["until"] = 0.0
-
-def _api_check(email):
-    user, domain = email.split("@", 1)
-    body = json.dumps({"username": user, "domain": DOMAIN_ID.get(domain, "1"), "on_taken": "error", "max_retry": 0}).encode()
-    import urllib.request, urllib.error
-    req = urllib.request.Request(MAILGEN, data=body, method="POST",
-                                 headers={"Content-Type": "application/json", "X-API-Key": MAILGEN_KEY})
-    try:
-        with urllib.request.urlopen(req, timeout=90) as r: p = json.loads(r.read().decode())
-        return "TAKEN" if (p.get("error") == "EMAIL_TAKEN" or p.get("success") is False) else "AVAILABLE"
-    except urllib.error.HTTPError as e:
-        try:
-            if "EMAIL_TAKEN" in e.read().decode()[:200]: return "TAKEN"
-        except Exception: pass
-        return "UNKNOWN"
-    except Exception:
-        return "UNKNOWN"
-
-_VERDICT = {"TAKEN": "taken", "AVAILABLE": "not_taken"}
-
-def _smtp_check(email):
-    email = (email or "").strip().lower()
-    if not _EMAIL_RE.match(email): return "unknown"
-    if _engine_down(): _bump("unknown"); return "unknown"          # fail fast while the server is unreachable
-    domain = email.split("@", 1)[1]
-    sess = _spool.acquire(domain)
-    if sess is None: _bump("unknown"); return "unknown"
-    status, code, text, how = "UNKNOWN", None, "", "signal"
-    try:
-        for attempt in range(SMTP_RETRIES + 1):
-            _pacer.wait()
+def run_bot():
+    offset = None
+    while True:
+        for u in get_updates(offset):
+            offset = u['update_id'] + 1
             try:
-                code, text = sess.rcpt(email)
-                status, how = classify(code, text); _conn_ok()
-            except ConnectFail as e:
-                status, text = "UNKNOWN", str(e); _conn_fail(); _smtp_dump("connect-fail", None, text)
-                break                                              # no point retrying a dead connection
-            except (smtplib.SMTPException, socket.timeout, OSError) as e:
-                status, code, text = "UNKNOWN", None, f"session {type(e).__name__}"
-                sess.close()
-            if status == "THROTTLE":
-                _bump("throttled"); time.sleep(min(_pacer.penalise(), 20)); continue
-            if status != "UNKNOWN":
-                _pacer.reward(); break
-            if attempt < SMTP_RETRIES: time.sleep(1.0 + attempt)
-        if status == "UNKNOWN" and USE_API_FALLBACK and MAILGEN_KEY and not _engine_down():
-            status = _api_check(email)
-    finally:
-        _spool.release(domain, sess)
-    if how == "fallback" and status == "TAKEN": _smtp_dump("5xx-fallback-taken", code, text)
-    v = _VERDICT.get(status, "unknown")
-    if v == "unknown": _smtp_dump("unknown", code, text)
-    _bump(v)
-    return v
+                if 'callback_query' in u:   _core_callback(u['callback_query'])
+                elif 'message' in u:        _core_message(u['message'])
+            except Exception as e:
+                print(f"{spy28}[!] core error: {e}{reset}")
 
-def check_hi2_email(email):
-    try:
-        return _smtp_check(email)
-    except Exception as ex:
-        print(f"{spy28}[!] check error: {type(ex).__name__}: {ex}{reset}")
-        return "unknown"
+# ─────────────────────────── Render: health port + keep-alive ──────────────
+class _Health(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"ok"
+        self.send_response(200); self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(body)
+    def do_HEAD(self):
+        self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers()
+    def log_message(self, *a): pass
 
-# ── connectivity probe + admin report ──
-def smtp_probe(domain="hi2.in"):
-    try:
-        s = smtplib.SMTP(timeout=8); s.connect(resolve_mx(domain), SMTP_PORT)
-        try: s.quit()
+def start_health_server():
+    port = _env_int("PORT", 10000)
+    srv = ThreadingHTTPServer(("0.0.0.0", port), _Health)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print(f"{spy28}health server on :{port}{reset}")
+
+def _keepalive():
+    url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    if not url: return
+    while True:
+        time.sleep(600)
+        try: requests.get(url, timeout=15)
         except Exception: pass
-        res = (True, f"connected to {resolve_mx(domain)}:{SMTP_PORT}")
-    except Exception as e:
-        res = (False, f"{type(e).__name__}: {e}")
-    _PROBE.update({"ok": res[0], "msg": res[1], "ts": time.time()})
-    if res[0]: _conn_ok()
-    return res
 
-def smtp_report():
-    ok, msg = smtp_probe()
-    with _ss_lock: s = dict(SMTP_STATS)
-    lines = [bq(f"{E('link')} {sc('SMTP engine')}"), "",
-             row('ok' if ok else 'err', 'Connection', esc(msg)),
-             row('bolt', 'Rate Cap', f"{SMTP_RATE:g}/s · {POOL_PER_DOMAIN} {sc('sessions per domain')}"),
-             row('err', 'Taken', s['taken']) + "  ·  " + row('ok', 'Free', s['not_taken']),
-             row('warn', 'Unknown', s['unknown']) + "  ·  " + row('time', 'Throttled', s['throttled']),
-             row('ban', 'Connect Fails', s['conn_fail']), SEP]
-    if not ok:
-        lines.append(f"{E('warn')} {sc('Port 25 looks blocked on this host. Many cloud hosts (Render, Heroku, ...) block it. Use a VPS that allows outbound SMTP.')}")
+def main():
+    if not BOT_TOKEN:
+        sys.exit("BOT_TOKEN is not set.")
+    init_db()
+    start_health_server()
+    threading.Thread(target=_keepalive, daemon=True).start()
+    if LOG_CHANNEL:
+        threading.Thread(target=_log_worker, daemon=True).start()
+        threading.Thread(target=_backup_worker, daemon=True).start()
     else:
-        lines.append(f"{E('ok')} {sc('Engine is ready.')}")
-    return "\n".join(lines)
-
-def _startup_probe():
-    ok, msg = smtp_probe()
-    print(f"{spy28}[i] SMTP engine: {'OK' if ok else 'UNREACHABLE'} - {msg}{reset}")
-    if not ok and OWNER_ID:
-        send_message(OWNER_ID, f"{E('warn')} <b>{sc('SMTP engine cannot connect')}</b>\n<code>{esc(msg)}</code>\n"
-                               f"{sc('Checks will return Unknown until outbound port 25 works. Use /smtp to re-test.')}")
-
-BULK_WORKERS = 5        # mails checked in parallel inside a bulk chunk
-
-
-# ═══ start ═══
-if __name__ == '__main__':
-    os.system('cls' if os.name == 'nt' else 'clear')
-    _banner()
-    keep_alive()
-    threading.Thread(target=_startup_probe, daemon=True).start()
+        print(f"{spy28}[!] LOG_CHANNEL not set - channel logging and automatic backups are OFF{reset}")
+    if not OWNER_ID:
+        print(f"{spy28}[!] OWNER_ID not set - admin panel and payment approval are disabled{reset}")
+    if not UPI_ID:
+        print(f"{spy28}[!] UPI_ID not set - the Buy Premium flow will say payments are unavailable{reset}")
+    if qrcode is None:
+        print(f"{spy28}[!] qrcode missing - users will only see the UPI id{reset}")
+    print(f"{spy28}checker back-end: {engine.MODE_NAME}{reset}")
+    _call('deleteWebhook')
+    _call('setMyCommands', {'commands': json.dumps([
+        {'command': 'start', 'description': 'Main menu'},
+        {'command': 'premium', 'description': 'Buy premium'},
+        {'command': 'cancel', 'description': 'Cancel the current step'}])})
+    print(f"{spy28}bot is running{reset}")
     run_bot()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
