@@ -2308,10 +2308,10 @@ class _Sess:
 
 
 def _sess():
-    s = getattr(_tl, 'sess', None)
+    s = getattr(_tls, 'sess', None)
     if s is None:
         s = _Sess()
-        _tl.sess = s
+        _tls.sess = s
     return s
 
 
