@@ -2195,94 +2195,177 @@ if qrcode is None:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-#  HI2 CHECKER FIX
-#  Replaces check_hi2_email (same name, same return values: taken / not_taken /
-#  unknown). solve_recaptcha_hi2 is untouched.
+#  CHECKER CORE  -  SMTP RCPT verification (replaces the reCAPTCHA POST)
+#  Public contract unchanged: check_hi2_email() -> 'taken' | 'not_taken' | 'unknown'
+#  No reCAPTCHA, no cookies, no external services. stdlib only.
 # ═══════════════════════════════════════════════════════════════════════════
-MIN_GAP      = 0.4
-CONFIRM_FREE = 'auto'  # 'auto' = double-check a "free" only right after the server blocked us; True = always; False = never
-MAX_TRIES    = 3
-BULK_WORKERS = 5
-_LASTBLK     = [0.0]
-_SAMPLES     = [0]
+import smtplib as _smtp
+import ssl as _ssl
+import threading as _thr
+
+MX_HOST      = 'mx.checker.in'          # MX for hi2.in and telegmail.com
+HELO_NAME    = 'mx.google.com'
+SENDER       = 'postmaster@gmail.com'
+MIN_GAP      = 0.15                     # global min seconds between RCPTs
+MAX_RCPT     = 200                      # RCPTs per connection before reconnect
+MAX_TRIES    = 2
+BULK_WORKERS = 5                        # used by _bulk_job (lower to 4 if lots of unknown)
 HI2_DEBUG    = 'hi2_debug.log'
 
-_BLOCK_WORDS = ('captcha', 'recaptcha', 'too many', 'rate limit', 'ratelimit', 'limit exceeded',
-                'forbidden', 'blocked', 'access denied', 'cloudflare', 'try again', 'temporarily',
-                'denied', 'robot', 'suspicious', '<html', '<!doctype')
-_LAST_REQUEST = [0.0]
-_REQUEST_LOCK = threading.Lock()
+FREE_WORDS = ('does not exist', 'does not exists', 'not exist',
+              'deleted his telegram', 'deleted their telegram',
+              'no such user', 'unknown user')
+TAKEN_WORDS = ('blocked by the fakemail user', 'blocked by user', 'address blocked',
+               'already exists', 'already taken', 'mailbox exists')
+THROTTLE_WORDS = ('too many', 'rate limit', 'ratelimit', 'throttl', 'slow down',
+                  'try again', 'greylist', 'temporarily')
+THROTTLE_CODES = (421, 450, 451, 452)
 
-def _hi2_dump(why, r):
+_CTX = _ssl.create_default_context()
+_CTX.check_hostname = False
+_CTX.verify_mode = _ssl.CERT_NONE
+
+_tl = _thr.local()
+_gap_lock = _thr.Lock()
+_next_slot = [0.0]
+_pause_until = [0.0]
+
+
+def _hi2_dump(why, info):
     try:
         with open(HI2_DEBUG, 'a', encoding='utf-8') as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {why} status={getattr(r, 'status_code', '?')} "
-                    f"body={(getattr(r, 'text', '') or '')[:400]!r}\\n")
+            f.write('[%s] %s: %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), why, str(info)[:300]))
     except Exception:
         pass
 
-def _hi2_classify(r):
-    """-> 'taken' | 'not_taken' | 'blocked' | 'unknown'"""
-    body = (r.text or '').lower(); code = r.status_code
-    if code in (403, 429) or code >= 500: return 'blocked'
-    try: j = r.json()
-    except Exception: j = None
-    if isinstance(j, dict):
-        if j.get('available') is False: return 'taken'
-        if j.get('error') and 'taken' in str(j).lower(): return 'taken'
-    if 'already taken' in body: return 'taken'
-    if any(w in body for w in _BLOCK_WORDS): return 'blocked'
-    if isinstance(j, dict):
-        if j.get('available') is True: return 'not_taken'
-        if j.get('error'): return 'unknown'
-        return 'not_taken'
-    if code == 200 and body.strip(): return 'not_taken'
-    return 'unknown'
 
-def _hi2_once(prefix, domain, attempt):
-    s = build_session(seed_cookies=(attempt % 2 == 1))
+def _pace():
+    with _gap_lock:
+        pause = _pause_until[0] - time.time()
+    if pause > 0:
+        time.sleep(min(pause, 10))
+    with _gap_lock:
+        slot = max(time.time(), _next_slot[0])
+        _next_slot[0] = slot + MIN_GAP
+    d = slot - time.time()
+    if d > 0:
+        time.sleep(d)
+
+
+def _backoff():
+    with _gap_lock:
+        _pause_until[0] = max(_pause_until[0], time.time() + 2.0)
+
+
+def _classify(code, text):
+    """MX answers BOTH outcomes with 550 - the verdict is in the wording."""
+    t = (text or '').lower()
+    for w in FREE_WORDS:
+        if w in t:
+            return 'not_taken', '%d free: %s' % (code, text[:80])
+    for w in TAKEN_WORDS:
+        if w in t:
+            return 'taken', '%d exists: %s' % (code, text[:80])
+    if code == 250:
+        return 'taken', '250 accepted (exists)'
+    if code in THROTTLE_CODES or any(w in t for w in THROTTLE_WORDS):
+        return 'throttle', '%d throttle: %s' % (code, text[:80])
+    if code in (550, 551, 552, 553, 554):
+        return 'taken', '%d rejected: %s' % (code, text[:80])
+    return 'unknown', '%d: %s' % (code, text[:80])
+
+
+class _Sess:
+    """One reusable session per worker thread."""
+    __slots__ = ('s', 'txn', 'budget')
+
+    def __init__(self):
+        self.s = None
+        self.txn = False
+        self.budget = 0
+
+    def open(self, timeout=12):
+        self.close()
+        s = _smtp.SMTP(timeout=timeout)
+        s.connect(MX_HOST, 25)
+        s.ehlo(HELO_NAME)
+        if s.has_extn('starttls'):
+            s.starttls(context=_CTX)
+            s.ehlo(HELO_NAME)
+        self.s = s
+        self.txn = False
+        self.budget = MAX_RCPT
+
+    def close(self):
+        if self.s:
+            try:
+                self.s.docmd('QUIT')
+                self.s.close()
+            except Exception:
+                pass
+        self.s = None
+        self.txn = False
+
+
+def _sess():
+    s = getattr(_tl, 'sess', None)
+    if s is None:
+        s = _Sess()
+        _tl.sess = s
+    return s
+
+
+def _rcpt(email):
+    s = _sess()
     try:
-        with _REQUEST_LOCK:
-            wait = MIN_GAP - (time.time() - _LAST_REQUEST[0])
-            if wait > 0: time.sleep(wait)
-            _LAST_REQUEST[0] = time.time()
-        token = solve_recaptcha_hi2(s)
-        if not token:
-            _LASTBLK[0] = time.time()
-            return 'blocked'
-        headers = {'User-Agent': s.headers['User-Agent'], 'Accept': 'application/json, text/plain, */*',
-                   'Accept-Language': 'en-US,en;q=0.5', 'Content-Type': 'application/x-www-form-urlencoded',
-                   'Authorization': 'Basic bnVsbA==', 'Origin': 'https://hi2.in', 'Referer': 'https://hi2.in/'}
-        r = s.post('https://hi2.in/api/custom', headers=headers,
-                   data={'domain': domain, 'prefix': prefix, 'recaptcha': token}, timeout=15)
-        v = _hi2_classify(r)
-        if v in ('unknown', 'blocked'): _hi2_dump(v, r)
-        elif v == 'not_taken' and _SAMPLES[0] < 5: _SAMPLES[0] += 1; _hi2_dump('sample-free', r)
-        if v == 'blocked': _LASTBLK[0] = time.time()
-        return v
+        if s.s is None:
+            s.open()
+        if not s.txn:
+            code, txt = s.s.mail(SENDER)
+            if code // 100 != 2:
+                raise _smtp.SMTPSenderRefused(code, txt, SENDER)
+            s.txn = True
+        code, txt = s.s.docmd('RCPT', 'TO:<%s>' % email)
+        text = txt.decode('utf-8', 'ignore') if isinstance(txt, (bytes, bytearray)) else str(txt or '')
+        if code in (421, 452, 503) and s.txn:
+            try:
+                s.s.docmd('RSET')
+            except Exception:
+                pass
+            s.txn = False
+        s.budget -= 1
+        if s.budget <= 0:
+            s.close()
+        return _classify(code, text)
     except Exception:
-        return 'unknown'
-    finally:
-        try: s.close()
-        except Exception: pass
+        s.close()
+        raise
 
-def _need_confirm():
-    if CONFIRM_FREE is True: return True
-    if not CONFIRM_FREE: return False
-    return (time.time() - _LASTBLK[0]) < 180
 
 def check_hi2_email(email):
-    if '@' not in email: return 'unknown'
-    prefix, domain = email.split('@', 1); domain = domain.lower()
+    """'taken' | 'not_taken' | 'unknown' - same contract as before."""
+    if not email or '@' not in email:
+        return 'unknown'
+    prefix, domain = email.split('@', 1)
+    domain = domain.lower()
+    if domain not in SUPPORTED_DOMAINS:
+        return 'unknown'
+    addr = '%s@%s' % (prefix.lower(), domain)
     for attempt in range(MAX_TRIES):
-        v = _hi2_once(prefix, domain, attempt)
-        if v == 'taken': return 'taken'
-        if v == 'not_taken':
-            if not _need_confirm(): return 'not_taken'
-            v2 = _hi2_once(prefix, domain, attempt + 1)
-            if v2 == 'taken': return 'taken'
-            if v2 == 'not_taken': return 'not_taken'
-        time.sleep(0.3 + random.random() * 0.5)
+        _pace()
+        try:
+            verdict, why = _rcpt(addr)
+        except Exception as e:
+            _hi2_dump('error', type(e).__name__)
+            time.sleep(0.6 + attempt)
+            continue
+        if verdict in ('taken', 'not_taken'):
+            return verdict
+        _hi2_dump(verdict, why)
+        if verdict == 'throttle':
+            _backoff()
+            continue
+        time.sleep(0.4)
     return 'unknown'
 
 print(f"{spy28}[i] checker running{reset}")
