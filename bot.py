@@ -43,7 +43,7 @@ import threading
 try:from colorama import Fore,Style,init;init()
 except:os.system('pip install colorama');from colorama import Fore,Style,init
 
-BOT_TOKEN= "8554922121:AAEjcD9bvFk-0k_S30gApSAxQqTcc4w6Drg"
+BOT_TOKEN = os.getenv("BOT_TOKEN")
 API_URL=f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 _l='Cʜᴀɴɴᴇʟ🪭'
