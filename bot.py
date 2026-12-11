@@ -2,49 +2,48 @@ import os
 import sys
 import time
 import json
-import random 
+import random
 import requests
-import threading 
-try:from colorama import Fore,Style,init;init()
-except:os.system('pip install colorama');from colorama import Fore,Style,init
-from flask import Flask, send_from_directory
+import threading
 from threading import Thread
+try:
+    from colorama import init as _cinit
+    _cinit()
+except Exception:
+    pass
 
+# ── tiny web server so hosting platforms see an open port (health check) ──
+try:
+    from flask import Flask, send_from_directory
+    app = Flask(__name__)
 
+    @app.route("/")
+    def home():
+        p = os.path.dirname(os.path.abspath(__file__))
+        if os.path.exists(os.path.join(p, "index.html")):
+            return send_from_directory(p, "index.html")
+        return "Erebus Hi2 Mail Checker is running", 200
 
+    @app.route("/health")
+    def health():
+        return "OK", 200
 
-app = Flask(__name__)
-@app.route("/")
-def home():
-    return send_from_directory(
-        os.path.dirname(os.path.abspath(__file__)),
-        "index.html"
-    )
+    def keep_alive():
+        def _run():
+            try:
+                app.run(host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
+            except Exception as e:
+                print(f"[!] web server not started: {e}")
+        Thread(target=_run, daemon=True).start()
+except Exception:
+    def keep_alive():
+        pass
 
-@app.route("/health")
-def health():
-    return "OK", 200
+# Set BOT_TOKEN in the environment. The fallback is the token from your old file:
+# it was shared in plain text, so revoke it in @BotFather and use a new one.
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8554922121:AAEjcD9bvFk-0k_S30gApSAxQqTcc4w6Drg")
+API_URL = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
-def run():
-    app.run(host="0.0.0.0", port=10000)
-
-def keep_alive():
-    server = Thread(target=run, daemon=True)
-    server.start()
-keep_alive()
-
-import os
-import sys
-import time
-import json
-import random 
-import requests
-import threading 
-try:from colorama import Fore,Style,init;init()
-except:os.system('pip install colorama');from colorama import Fore,Style,init
-
-BOT_TOKEN= "8554922121:AAEjcD9bvFk-0k_S30gApSAxQqTcc4w6Drg"
-API_URL=f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 _l='Cʜᴀɴɴᴇʟ🪭'
 _k='mode_bulk'
@@ -120,202 +119,14 @@ spy30='\x1b[38;5;220m'
 reset=_P
 bold=_Q
 SUPPORTED_DOMAINS=[_W,'telegmail.com']
-RECAPTCHA_SITEKEY='6LfEUPkgAAAAAKTgbMoewQkWBEQhO2VPL4QviKct'
-RECAPTCHA_CO='aHR0cHM6Ly9oaTIuaW46NDQz'
-RECAPTCHA_V='XrIDux0s7SoNe6_IHkjGC92W'
-USER_AGENTS=['Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0','Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 OPR/108.0.0.0','Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36 Edg/123.0.0.0','Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36']
-DEFAULT_COOKIES={'__eoi':'ID=84791c9b377760ae:T=1785815548:RT=1792303549:S=AA-AfjbAwxHu8AEDm58GilHT3t8P','__gads':'ID=d35d042016429679:T=1785815548:RT=1792303548:S=ALNI_MZSbvQNM9tUxE_CmZnXbUQWGG3kdQ','__gpi':'UID=0000145fbef21f84:T=1785815548:RT=1792303549:S=ALNI_MY_LJgZNcPDvOPq2U5kNuOWvCQotQ','_ga':'GA1.1.1815008449.1785815546','_ga_02VF9D5F26':'GS2.1.s1792303540$o18$g0$t1792303540$j60$l0$h0','FCCDCF':'[null,null,null,null,null,null,[[32,"[\\"42eb93fe-68c7-4034-96db-c13bb605dd03\\",[1785815556,751000000]]"]]]','FCNEC':'[["AKsRol8RF5LPgmRao6cebT6eoNufsXC40Wwgytn794ql_B5zzX--7wmkvDU6Esk0nXehFzYvJZ2jRdoE9CPO20HK1fSnQ8aIrv0vxQGTzJXI38I3eBti2LaIXRtHZiYACNxOjS3mWLkn0GetUYHYnWDfEOvrLJkhyQ=="]]'}
-def build_session(seed_cookies=_I):
-	A=requests.Session();A.headers.update({_F:random.choice(USER_AGENTS),_X:_Z,_Y:_a,'Accept-Encoding':'gzip, deflate, br','Connection':'keep-alive','Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin','TE':'trailers'})
-	if seed_cookies:
-		for(B,C)in DEFAULT_COOKIES.items():A.cookies.set(B,C,domain=_W)
-	return A
-def solve_recaptcha_hi2(session):
-	F='resp","';E='recaptcha-token" value="';A=session
-	try:
-		B=f"https://www.google.com/recaptcha/api2/anchor?ar=1&k={RECAPTCHA_SITEKEY}&co={RECAPTCHA_CO}&hl=en&v={RECAPTCHA_V}&size=invisible";C=A.get(B,timeout=12,headers={_F:random.choice(USER_AGENTS),_K:_b})
-		if E not in C.text:return
-		G=C.text.split(E)[1].split('"')[0];H=f"v={RECAPTCHA_V}&reason=q&c={G}&k={RECAPTCHA_SITEKEY}&co={RECAPTCHA_CO}&hl=en&size=invisible";I={_F:random.choice(USER_AGENTS),_K:B,_c:_e,_d:'https://www.google.com'};D=A.post('https://www.google.com/recaptcha/enterprise/reload',data=H,headers=I,timeout=12)
-		if F not in D.text:return
-		return D.text.split(F)[1].split('"')[0]
-	except Exception:return
-def check_hi2_email(email):
-	J='available';I='already taken';F=email;E='unknown'
-	if _D not in F:return E
-	K,C=F.split(_D,1);C=C.lower();D=build_session();G=solve_recaptcha_hi2(D)
-	if not G:return E
-	L={_F:D.headers[_F],_X:_Z,_Y:_a,_c:_e,'Authorization':'Basic bnVsbA==',_d:'https://hi2.in',_K:_b};M={'domain':C,'prefix':K,'recaptcha':G}
-	try:
-		H=D.post('https://hi2.in/api/custom',headers=L,data=M,timeout=15);B=H.text.lower()
-		if I in B or _E in B and'"error"'not in B:
-			try:
-				A=H.json()
-				if isinstance(A,dict):
-					if A.get('error')and _E in str(A).lower():return _E
-					if A.get(J)is False:return _E
-					if A.get(J)is _I:return _G
-			except Exception:0
-			if I in B:return _E
-			return _G
-		return _G
-	except Exception:return E
+
 SPINNER = ['◜', '◠', '◝', '◞', '◡', '◟']
-def animate_check(chat_id,email,stop_event,frames_per_sec=0.5):
-	C=stop_event;B=chat_id;A={_C:_A}
-	def E():
-		D=0
-		while not C.is_set():
-			F=SPINNER[D%len(SPINNER)];E=f"◌ 𝑪𝒉𝒆𝒄𝒌𝒊𝒏𝒈❕‣ <code>{email}</code> {F}"
-			if A[_C]is _A:G=send_message(B,E);A[_C]=G
-			else:edit_message(B,A[_C],E)
-			D+=1;time.sleep(1/frames_per_sec)
-	D=threading.Thread(target=E,daemon=_I);D.start()
-	def F(result_text):
-		E=result_text;C.set();D.join(timeout=2)
-		if A[_C]is _A:send_message(B,E)
-		else:edit_message(B,A[_C],E)
-	return F
-def get_updates(offset=_A):
-	try:A=requests.get(f"{API_URL}/getUpdates",params={'timeout':30,'offset':offset},timeout=35);return A.json().get(_f,[])
-	except Exception:return[]
-def send_message(chat_id,text,parse_mode='HTML',reply_markup=_A):
-	A=reply_markup;B={_g:chat_id,_B:text,_h:parse_mode}
-	if A:B[_i]=json.dumps(A)
-	try:C=requests.post(f"{API_URL}/sendMessage",data=B,timeout=10).json();return C.get(_f,{}).get(_L)
-	except Exception:return
-def edit_message(chat_id,message_id,text,parse_mode='HTML',reply_markup=_A):
-	A=reply_markup;B={_g:chat_id,_L:message_id,_B:text,_h:parse_mode}
-	if A:B[_i]=json.dumps(A)
-	try:requests.post(f"{API_URL}/editMessageText",data=B,timeout=10)
-	except Exception:0
 def answer_callback(callback_query_id,text=_A,show_alert=False):
 	A={'callback_query_id':callback_query_id}
 	if text:A[_B]=text;A['show_alert']=show_alert
 	try:requests.post(f"{API_URL}/answerCallbackQuery",data=A,timeout=10)
 	except Exception:0
-def send_welcome(chat_id):
-    text = (
-		"𝑬𝒓𝒆𝒃𝒖𝒔°\n"
-        "&#160;&#160;&#160;╭───────────╮\n"
-        "&#160;&#160;&#160;│🎫  Hɪ2 Mᴀɪʟ Cʜᴇᴄᴋᴇʀ \n"
-        "&#160;&#160;&#160;╰───────────╯\n\n"
-        "&#160;&#160;<b>Wᴇʟᴄᴏᴍᴇ💐 Tᴏ 𝑬𝒓𝒆𝒃𝒖𝒔\n" 
-		"&#160;&#160;Fᴀᴋᴇ Mᴀɪʟ Cʜᴇᴄᴋᴇʀ Bᴏᴛ👾</b>\n\n"
-        "╭───<b>Mᴀɪʟ Cʜᴇᴄᴋ Mᴏᴅᴇs</b>───╮\n"
-        "&#160;&#160;╭─ 1 · Sɪɴɢʟᴇ Cʜᴇᴄᴋ\n"
-        "&#160;&#160;╰➤ Check one email address\n"
-        "&#160;&#160;╭─ 2 · Bᴜʟᴋ Cʜᴇᴄᴋ\n"
-        "&#160;&#160;╰➤ Process multiple addresses\n"
-        "╰───────────────╯\n"
-        "Bʏ ‣ 𝑯𝒂𝒛𝒆 @Noxmirage  \n"
-    )
 
-    keyboard = {
-        _H: [
-            [
-                {
-                    _B: "◈ Sɪɴɢʟᴇ Mᴏᴅᴇ",
-                    _J: _j
-                },
-                {
-                    _B: "▤ Bᴜʟᴋ Mᴏᴅᴇ",
-                    _J: _k
-                }
-            ],
-            [
-                {
-                    _B: "Jᴏɪɴ Cʜᴀɴɴᴇʟ🪭",
-                    _M: _N
-                }
-            ]
-        ]
-    }
-
-    send_message(chat_id, text, reply_markup=keyboard)
-def send_single_prompt(chat_id, message_id=_A):
-
-    text = (
-        "&#160;&#160;&#160;&#160;╭──────╮\n"
-        "&#160;&#160;&#160;&#160;│Sɪɴɢʟᴇ Mᴏᴅᴇ\n"
-        "&#160;&#160;&#160;&#160;╰──────╯\n\n"
-        "╭───<b>Iɴᴘᴜᴛ Dᴇᴛᴀɪʟs</b>───╮\n"
-		"&#160;&#160;&#160;Sᴇɴᴅ A Uꜱᴇʀɴᴀᴍᴇ\n"
-		"&#160;&#160;&#160;Oʀ Eᴍᴀɪʟ Aᴅᴅʀᴇꜱꜱ\n"
-		"&#160;⌁ <b>Exᴀᴍᴘʟᴇ</b>\n"
-		"&#160;&#160;╭─ · <code>john</code>\n"
-		"&#160;&#160;╰➤· <code>john@hi2.in</code>\n"
-		"╰─────────────╯\n"
-        "◈ Yᴏᴜʀ Rᴇǫᴜᴇꜱᴛ Wɪʟʟ Bᴇ Pʀᴏᴄᴇꜱꜱᴇᴅ\n"
-		"&#160; Aꜰᴛᴇʀ Yᴏᴜ Sᴜʙᴍɪᴛ Yᴏᴜʀ Iɴᴘᴜᴛ.\n\n"
-	    "Bʏ ‣ 𝑯𝒂𝒛𝒆 @Noxmirage")
-
-    keyboard = {
-        _H: [
-            [
-                {
-                    _B: "₰ Bᴀᴄᴋ Tᴏ Mᴇɴᴜ",
-                    _J: _O
-                }
-            ]
-        ]
-    }
-
-    if message_id:
-        edit_message(
-            chat_id,
-            message_id,
-            text,
-            reply_markup=keyboard
-        )
-    else:
-        send_message(
-            chat_id,
-            text,
-            reply_markup=keyboard
-        )
-def send_bulk_prompt(chat_id,message_id=_A):
-	B=message_id;A=chat_id;C="&#160;&#160;&#160;&#160;&#160;&#160;╭──────╮\n&#160;&#160;&#160;&#160;&#160;&#160;│Bᴜʟᴋ Mᴏᴅᴇ\n&#160;&#160;&#160;&#160;&#160;&#160;╰──────╯\n\n╭───<b>Iɴᴘᴜᴛ Dᴇᴛᴀɪʟs</b>───╮\n&#160;&#160;&#160;Sᴇɴᴅ Eᴍᴀɪʟs Sᴇᴘᴀʀᴀᴛᴇᴅ Bʏ\n&#160;&#160;&#160;Sᴘᴀᴄᴇs\n&#160;⌁ <b>Exᴀᴍᴘʟᴇ</b>\n&#160;&#160;╭─ · <code>john@hi2.in</code>\n&#160;&#160;╰➤· <code>jane@hi2.in</code> <code>Haze@hi2.in</code>\n╰─────────────╯\n◈ Yᴏᴜʀ Rᴇǫᴜᴇꜱᴛ Wɪʟʟ Bᴇ Pʀᴏᴄᴇꜱꜱᴇᴅ\n&#160;Aꜰᴛᴇʀ Yᴏᴜ Sᴜʙᴍɪᴛ Yᴏᴜʀ Iɴᴘᴜᴛ.\n&#160;⌁ <i>Uꜱᴇ /start Tᴏ Rᴇᴛᴜʀɴ Tᴏ Mᴀɪɴ Mᴇɴᴜ.</i>\n\nBʏ ‣ 𝑯𝒂𝒛𝒆 @Noxmirage";D={_H:[[{_B:'‹ Bᴀᴄᴋ Tᴏ Mᴇɴᴜ',_J:_O}]]}
-	if B:edit_message(A,B,C,reply_markup=D)
-	else:send_message(A,C,reply_markup=D)
-def process_single(chat_id,raw_input):
-	D=chat_id;A=raw_input.strip().lower()
-	if not A:return
-	if _D in A:
-		H,E=A.split(_D,1)
-		if E not in SUPPORTED_DOMAINS:send_message(D,f"❌ <b>Iɴᴠᴀʟɪᴅ Dᴏᴍᴀɪɴ</b>\n\n<b>Pʟᴇᴀsᴇ Uꜱᴇ Oɴᴇ Oꜰ Tʜᴇ Sᴜᴘᴘᴏʀᴛᴇᴅ Dᴏᴍᴀɪɴs</b>\n<code>{", ".join(_D+A for A in SUPPORTED_DOMAINS)}</code>");return
-		B=f"{H}@{E}"
-	else:B=f"{A}@hi2.in"
-	F=threading.Event();I=animate_check(D,B,F);G=check_hi2_email(B);F.set()
-	if G==_E:C='❌ <b>Tᴀᴋᴇɴ</b>'
-	elif G==_G:C='✅ <b>Nᴏᴛ Tᴀᴋᴇɴ</b>'
-	else:C='💭 <b>Uɴᴋɴᴏᴡɴ</b>'
-	J=f"""📊 <b>Aᴠᴀɪʟᴀʙɪʟɪᴛʏ Rᴇᴘᴏʀᴛ</b> 💐
-
-📧 <b>Eᴍᴀɪʟ:</b> <code>{B}</code>
-🎃 <b>Sᴛᴀᴛᴜs:</b> {C}
- 
-""";K={_H:[[{_B:_l,_M:_N}]]};I(J)
-def process_bulk(chat_id,text):
-	C=chat_id;M=text.replace(',',' ').split();H,B,D=set(),[],[]
-	for A in M:
-		A=A.strip().lower()
-		if not A or A in H:continue
-		H.add(A)
-		if _D in A:
-			R,N=A.split(_D,1)
-			if N in SUPPORTED_DOMAINS:B.append(A)
-			else:D.append(f"{A} (bad domain)")
-		else:B.append(f"{A}@hi2.in")
-	if not B:send_message(C,'❌ <b>Nᴏ Vᴀʟɪᴅ Mᴀɪʟ Fᴏᴜɴᴅ</b>\n\n💡 <b>Exᴀᴍᴘʟᴇ:</b>\n<code>user@hi2.in user2</code>');return
-	send_message(C,f"🔎 <b>Bᴜʟᴋ Cʜᴇᴄᴋ Sᴛᴀʀᴛᴇᴅ</b> — {len(B)} emails\n\n⏳ <b>Pʟᴇᴀsᴇ Wᴀɪᴛ..🤏🏻</b>");I=[]
-	for(O,E)in enumerate(B,1):
-		J=threading.Event();P=animate_check(C,E,J);K=check_hi2_email(E);J.set()
-		if K==_E:F,G='❌','Tᴀᴋᴇɴ'
-		elif K==_G:F,G='🍀','Fʀᴇᴇ'
-		else:F,G='❔','Uɴᴋɴᴏᴡɴ'
-		L=f"{O}. {F} <code>{E}</code> → <b>{G}</b>";I.append(L);P(L);time.sleep(1.)
-	Q='📊 <b>Aᴠᴀɪʟᴀʙɪʟɪᴛʏ Rᴇᴘᴏʀᴛ</b> 💐\n\n'+'\n'.join(I)+f"\n\n✅ <b>Tᴏᴛᴀʟ Cʜᴇᴄᴋᴇᴅ ‣</b> {len(B)}\n📢 <b>Cʜᴀɴɴᴇʟ ‣</b> @ErebusRedirect";send_message(C,Q,reply_markup={_H:[[{_B:_l,_M:_N}]]})
-	if D:send_message(C,'⚠️ <b>Invalid Skipped</b>\n\n'+'\n'.join(f"• {A}"for A in D))
 def run_bot():
 	P='bulk';O='single';N='chat';M='callback_query';F='message';G=0;C={}
 	while _I:
@@ -340,10 +151,7 @@ def run_bot():
 			time.sleep(0.1)
 		except KeyboardInterrupt:print(f"\n{spy28}[!] shutdown{reset}");break
 		except Exception as R:print(f"{spy28}[!] error: {R}{reset}");time.sleep(4)
-if __name__ == '__main__':
-    os.system('cls' if os.name == 'nt' else 'clear')
-
-print(f"""
+def _banner(): print(f"""
 {spy1}{bold}
     ╭─────────────────────────────╮
     │                             │
@@ -366,6 +174,7 @@ print(f"""
 #  EREBUS UI + ACCOUNTS LAYER  (same UI kit as botV6.py)
 #  The checking engine (solve_recaptcha_hi2 / check_hi2_email) and the
 #  run_bot() loop above are NOT edited. Everything below only changes how the
+
 #  bot looks, and adds limits / premium / admin / logging around them.
 # ═══════════════════════════════════════════════════════════════════════════
 import re as _re
@@ -1349,7 +1158,7 @@ def _admin_help_text():
         "<code>/token [CODE] checks max_users [days]</code>",
         "<code>/tokens</code>  <code>/deltoken CODE</code>  <code>/tasks</code>",
         "<code>/givechecks @username number</code>",
-        "<code>/proxies</code>  <code>/addproxy ip:port</code>"])
+        "<code>/smtp</code>"])
 
 def _userinfo_text(r):
     uid = r['user_id']; key, exp = plan_info(uid)
@@ -1770,18 +1579,8 @@ def _admin_command(uid, chat, m, text):
         with db() as con: con.execute("UPDATE users SET banned=? WHERE user_id=?", (1 if cmd == '/ban' else 0, r['user_id']))
         notice(chat, f"{E('ok')} {esc(_label(r))} ➛ {sc('banned') if cmd == '/ban' else sc('unbanned')}", ttl=10)
         log(f"{P('ban')} <b>{sc('Banned') if cmd == '/ban' else sc('Unbanned')}</b>\n{_utag_id(r['user_id'])}"); return True
-    if cmd == '/proxies':
-        notice(chat, px_status(), ttl=40); return True
-    if cmd == '/addproxy':
-        if len(a) != 1: usage('/addproxy ip:port  or  user:pass@ip:port'); return True
-        if px_add(a[0]):
-            try:
-                with open(PROXY_FILE, 'a', encoding='utf-8') as f: f.write(a[0] + "\n")
-            except Exception: pass
-            notice(chat, f"{E('ok')} {sc('Proxy added.')}", ttl=8)
-        else:
-            notice(chat, f"{E('warn')} {sc('Invalid or already in the pool.')}", ttl=8)
-        return True
+    if cmd in ('/smtp', '/proxies'):
+        threading.Thread(target=lambda: notice(chat, smtp_report(), ttl=40), daemon=True).start(); return True
     if cmd == '/msg':
         p3 = text.split(maxsplit=2)
         if len(p3) != 3: usage('/msg @username your message'); return True
@@ -2108,13 +1907,303 @@ if qrcode is None:
     print(f"{spy28}[!] qrcode missing (pip install \"qrcode[pil]\") - users will only see the UPI id{reset}")
 
 
-# ═══ SMTP ENGINE (replaces the captcha / proxy checker) ═══
-from smtp_engine import check_hi2_email, smtp_status, px_add
-px_status = smtp_status
-BULK_WORKERS = 5
-print(f"{spy28}[i] engine: SMTP (no captcha, no proxies){reset}")
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  SMTP ENGINE  (from the fakemail_checker script)
+#  check_hi2_email(email) -> 'taken' | 'not_taken' | 'unknown'
+#  Verdicts come from the SMTP reply TEXT (both outcomes are a 550):
+#     250 Accepted ............................ exists -> taken
+#     550 ... blocked by the FakeMail User .... exists -> taken
+#     550 ... does not exist / deleted ........ free   -> not_taken
+#  No captcha, no proxies. Never raises: any problem -> 'unknown'
+#  (unknown results are not counted against a user's limit).
+# ═══════════════════════════════════════════════════════════════════════════
+import smtplib
+import socket
+try:
+    import dns.resolver
+    HAVE_DNS = True
+except Exception:
+    HAVE_DNS = False
+
+MX_HOST        = "mx.checker.in"                      # fallback when the DNS lookup fails
+SMTP_PORT      = int(os.getenv("SMTP_PORT", "25"))
+MX_OVERRIDE    = os.getenv("SMTP_MX", "")             # force one mail host (testing)
+HELO           = "mx.google.com"
+SENDER         = "postmaster@gmail.com"
+MX_TTL         = 3600
+SMTP_TIMEOUT   = 15.0
+SMTP_RETRIES   = 2
+SMTP_RATE      = float(os.getenv("SMTP_RATE", "6"))   # RCPTs per second, all users combined
+MAX_PER_CONN   = 250                                  # RCPTs before a session reconnects
+POOL_PER_DOMAIN = int(os.getenv("SMTP_POOL", "4"))    # parallel SMTP sessions per domain
+IDLE_MAX       = 25                                   # idle seconds before a session reconnects
+ACQUIRE_WAIT   = 90                                   # max seconds to wait for a free session
+DOWN_AFTER     = 4                                    # consecutive connect failures -> engine "down"
+DOWN_FOR       = 45                                   # seconds the engine answers 'unknown' instantly
+SMTP_DEBUG     = os.getenv("SMTP_DEBUG_FILE", "smtp_debug.log")   # unrecognised replies are saved here
+
+# Optional API fallback. It CREATES the address when it is free (side effect) -> OFF by default.
+USE_API_FALLBACK = os.getenv("USE_API_FALLBACK", "0") == "1"
+MAILGEN      = "https://mailgen-65ww.onrender.com/generate"
+MAILGEN_KEY  = os.getenv("MAILGEN_KEY", "")
+DOMAIN_ID    = {"hi2.in": "1", "telegmail.com": "2"}
+
+_EMAIL_RE = _re.compile(r"^[a-z0-9][a-z0-9._%+\-]{0,63}@(hi2\.in|telegmail\.com)$", _re.I)
+FREE_SIGNALS = ("does not exist", "does not exists", "not exist", "deleted his telegram",
+                "deleted their telegram", "no such user", "unknown user")
+TAKEN_SIGNALS = ("blocked by the fakemail user", "blocked by user", "address blocked",
+                 "already exists", "already taken", "mailbox exists")
+THROTTLE_SIGNALS = ("too many", "rate limit", "ratelimit", "throttl", "slow down",
+                    "try again", "greylist", "temporarily")
+THROTTLE_CODES = {421, 450, 451, 452}
+
+SMTP_STATS = {"taken": 0, "not_taken": 0, "unknown": 0, "throttled": 0, "conn_fail": 0}
+_ss_lock = threading.Lock()
+_PROBE = {"ok": None, "msg": "not tested yet", "ts": 0}
+
+def _bump(k):
+    with _ss_lock: SMTP_STATS[k] = SMTP_STATS.get(k, 0) + 1
+
+def _smtp_dump(why, code, text):
+    try:
+        with open(SMTP_DEBUG, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {why} code={code} text={str(text)[:300]!r}\n")
+    except Exception:
+        pass
+
+class ConnectFail(Exception):
+    """could not open an SMTP session (port blocked / host down / timeout)"""
+
+# ── MX lookup ──
+_mx_cache, _mx_lock = {}, threading.Lock()
+def resolve_mx(domain):
+    if MX_OVERRIDE: return MX_OVERRIDE
+    now_ = time.time()
+    with _mx_lock:
+        hit = _mx_cache.get(domain)
+        if hit and hit[1] > now_: return hit[0]
+    mx = None
+    if HAVE_DNS:
+        try:
+            res = dns.resolver.Resolver(configure=True); res.timeout, res.lifetime = 4, 4
+            ans = sorted(res.resolve(domain, "MX"), key=lambda r: r.preference)
+            mx = str(ans[0].exchange).rstrip(".") if ans else None
+        except Exception:
+            mx = None
+    mx = mx or MX_HOST
+    with _mx_lock: _mx_cache[domain] = (mx, now_ + MX_TTL)
+    return mx
+
+# ── verdict ──
+def classify(code, text):
+    """-> (status, how)   status: TAKEN / AVAILABLE / THROTTLE / UNKNOWN"""
+    t = (text or "").lower()
+    for sig in FREE_SIGNALS:
+        if sig in t: return "AVAILABLE", "signal"
+    for sig in TAKEN_SIGNALS:
+        if sig in t: return "TAKEN", "signal"
+    if code == 250: return "TAKEN", "signal"
+    if code in THROTTLE_CODES or any(s in t for s in THROTTLE_SIGNALS): return "THROTTLE", "signal"
+    if code in (550, 551, 552, 553, 554): return "TAKEN", "fallback"     # unknown 5xx wording
+    return "UNKNOWN", "signal"
+
+# ── global pacing ──
+class Pacer:
+    def __init__(self, per_sec):
+        self.interval = 1.0 / per_sec if per_sec > 0 else 0.0
+        self.lock = threading.Lock(); self.next_slot = time.time(); self.pause_until = 0.0; self.strikes = 0
+    def wait(self):
+        with self.lock: pause = self.pause_until - time.time()
+        if pause > 0: time.sleep(min(pause, 60))
+        if not self.interval: return
+        with self.lock:
+            slot = max(time.time(), self.next_slot); self.next_slot = slot + self.interval
+        d = slot - time.time()
+        if d > 0: time.sleep(d)
+    def penalise(self):
+        with self.lock:
+            self.strikes = min(self.strikes + 1, 6); back = min(2 ** self.strikes, 60)
+            self.pause_until = max(self.pause_until, time.time() + back)
+        return back
+    def reward(self):
+        with self.lock:
+            if self.strikes: self.strikes -= 1
+
+# ── one reusable SMTP session ──
+class Session:
+    def __init__(self, domain):
+        self.domain = domain; self.smtp = None; self.in_txn = False; self.budget = 0; self.last = 0.0
+    def open(self):
+        self.close()
+        try:
+            s = smtplib.SMTP(timeout=SMTP_TIMEOUT)
+            s.connect(resolve_mx(self.domain), SMTP_PORT)
+            s.ehlo(HELO)
+            if s.has_extn("starttls"):
+                s.starttls(); s.ehlo(HELO)
+        except Exception as e:
+            raise ConnectFail(f"{type(e).__name__}: {e}")
+        self.smtp = s; self.in_txn = False; self.budget = MAX_PER_CONN; self.last = time.time()
+    def close(self):
+        if self.smtp:
+            try: self.smtp.docmd("QUIT"); self.smtp.close()
+            except Exception: pass
+        self.smtp = None; self.in_txn = False
+    def _new_txn(self):
+        code, txt = self.smtp.mail(SENDER)
+        if code // 100 != 2: raise smtplib.SMTPSenderRefused(code, txt, SENDER)
+        self.in_txn = True
+    def rcpt(self, email):
+        if self.smtp is not None and time.time() - self.last > IDLE_MAX: self.close()   # stale -> reconnect
+        if self.smtp is None: self.open()
+        if not self.in_txn: self._new_txn()
+        code, txt = self.smtp.docmd("RCPT", f"TO:<{email}>")
+        text = txt.decode(errors="ignore") if isinstance(txt, bytes) else str(txt or "")
+        self.last = time.time()
+        if code == 421: self.close()
+        elif code in (452, 503) and self.in_txn:
+            try: self.smtp.docmd("RSET")
+            except Exception: pass
+            self.in_txn = False
+        self.budget -= 1
+        if self.budget <= 0: self.close()
+        return code, text
+
+class _SessionPool:
+    def __init__(self):
+        self.cv = threading.Condition(); self.idle = {}; self.count = {}
+    def acquire(self, domain):
+        end = time.time() + ACQUIRE_WAIT
+        with self.cv:
+            while True:
+                lst = self.idle.get(domain)
+                if lst: return lst.pop()
+                if self.count.get(domain, 0) < POOL_PER_DOMAIN:
+                    self.count[domain] = self.count.get(domain, 0) + 1
+                    return Session(domain)
+                if time.time() > end: return None
+                self.cv.wait(timeout=1)
+    def release(self, domain, sess):
+        with self.cv:
+            self.idle.setdefault(domain, []).append(sess); self.cv.notify()
+
+_spool = _SessionPool()
+_pacer = Pacer(SMTP_RATE)
+_down = {"until": 0.0, "fails": 0}; _dl = threading.Lock()
+
+def _engine_down(): return time.time() < _down["until"]
+def _conn_fail():
+    _bump("conn_fail")
+    with _dl:
+        _down["fails"] += 1
+        if _down["fails"] >= DOWN_AFTER: _down["until"] = time.time() + DOWN_FOR; _down["fails"] = 0
+def _conn_ok():
+    with _dl: _down["fails"] = 0; _down["until"] = 0.0
+
+def _api_check(email):
+    user, domain = email.split("@", 1)
+    body = json.dumps({"username": user, "domain": DOMAIN_ID.get(domain, "1"), "on_taken": "error", "max_retry": 0}).encode()
+    import urllib.request, urllib.error
+    req = urllib.request.Request(MAILGEN, data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "X-API-Key": MAILGEN_KEY})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r: p = json.loads(r.read().decode())
+        return "TAKEN" if (p.get("error") == "EMAIL_TAKEN" or p.get("success") is False) else "AVAILABLE"
+    except urllib.error.HTTPError as e:
+        try:
+            if "EMAIL_TAKEN" in e.read().decode()[:200]: return "TAKEN"
+        except Exception: pass
+        return "UNKNOWN"
+    except Exception:
+        return "UNKNOWN"
+
+_VERDICT = {"TAKEN": "taken", "AVAILABLE": "not_taken"}
+
+def _smtp_check(email):
+    email = (email or "").strip().lower()
+    if not _EMAIL_RE.match(email): return "unknown"
+    if _engine_down(): _bump("unknown"); return "unknown"          # fail fast while the server is unreachable
+    domain = email.split("@", 1)[1]
+    sess = _spool.acquire(domain)
+    if sess is None: _bump("unknown"); return "unknown"
+    status, code, text, how = "UNKNOWN", None, "", "signal"
+    try:
+        for attempt in range(SMTP_RETRIES + 1):
+            _pacer.wait()
+            try:
+                code, text = sess.rcpt(email)
+                status, how = classify(code, text); _conn_ok()
+            except ConnectFail as e:
+                status, text = "UNKNOWN", str(e); _conn_fail(); _smtp_dump("connect-fail", None, text)
+                break                                              # no point retrying a dead connection
+            except (smtplib.SMTPException, socket.timeout, OSError) as e:
+                status, code, text = "UNKNOWN", None, f"session {type(e).__name__}"
+                sess.close()
+            if status == "THROTTLE":
+                _bump("throttled"); time.sleep(min(_pacer.penalise(), 20)); continue
+            if status != "UNKNOWN":
+                _pacer.reward(); break
+            if attempt < SMTP_RETRIES: time.sleep(1.0 + attempt)
+        if status == "UNKNOWN" and USE_API_FALLBACK and MAILGEN_KEY and not _engine_down():
+            status = _api_check(email)
+    finally:
+        _spool.release(domain, sess)
+    if how == "fallback" and status == "TAKEN": _smtp_dump("5xx-fallback-taken", code, text)
+    v = _VERDICT.get(status, "unknown")
+    if v == "unknown": _smtp_dump("unknown", code, text)
+    _bump(v)
+    return v
+
+def check_hi2_email(email):
+    try:
+        return _smtp_check(email)
+    except Exception as ex:
+        print(f"{spy28}[!] check error: {type(ex).__name__}: {ex}{reset}")
+        return "unknown"
+
+# ── connectivity probe + admin report ──
+def smtp_probe(domain="hi2.in"):
+    try:
+        s = smtplib.SMTP(timeout=8); s.connect(resolve_mx(domain), SMTP_PORT)
+        try: s.quit()
+        except Exception: pass
+        res = (True, f"connected to {resolve_mx(domain)}:{SMTP_PORT}")
+    except Exception as e:
+        res = (False, f"{type(e).__name__}: {e}")
+    _PROBE.update({"ok": res[0], "msg": res[1], "ts": time.time()})
+    if res[0]: _conn_ok()
+    return res
+
+def smtp_report():
+    ok, msg = smtp_probe()
+    with _ss_lock: s = dict(SMTP_STATS)
+    lines = [bq(f"{E('link')} {sc('SMTP engine')}"), "",
+             row('ok' if ok else 'err', 'Connection', esc(msg)),
+             row('bolt', 'Rate Cap', f"{SMTP_RATE:g}/s · {POOL_PER_DOMAIN} {sc('sessions per domain')}"),
+             row('err', 'Taken', s['taken']) + "  ·  " + row('ok', 'Free', s['not_taken']),
+             row('warn', 'Unknown', s['unknown']) + "  ·  " + row('time', 'Throttled', s['throttled']),
+             row('ban', 'Connect Fails', s['conn_fail']), SEP]
+    if not ok:
+        lines.append(f"{E('warn')} {sc('Port 25 looks blocked on this host. Many cloud hosts (Render, Heroku, ...) block it. Use a VPS that allows outbound SMTP.')}")
+    else:
+        lines.append(f"{E('ok')} {sc('Engine is ready.')}")
+    return "\n".join(lines)
+
+def _startup_probe():
+    ok, msg = smtp_probe()
+    print(f"{spy28}[i] SMTP engine: {'OK' if ok else 'UNREACHABLE'} - {msg}{reset}")
+    if not ok and OWNER_ID:
+        send_message(OWNER_ID, f"{E('warn')} <b>{sc('SMTP engine cannot connect')}</b>\n<code>{esc(msg)}</code>\n"
+                               f"{sc('Checks will return Unknown until outbound port 25 works. Use /smtp to re-test.')}")
+
+BULK_WORKERS = 5        # mails checked in parallel inside a bulk chunk
 
 
-
-
-run_bot()
+# ═══ start ═══
+if __name__ == '__main__':
+    os.system('cls' if os.name == 'nt' else 'clear')
+    _banner()
+    keep_alive()
+    threading.Thread(target=_startup_probe, daemon=True).start()
+    run_bot()
