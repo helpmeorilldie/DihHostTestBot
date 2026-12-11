@@ -671,7 +671,7 @@ def _del(chat_id, message_id):
 
 # ── auto-cleaning of messages that are no longer important (as in V6) ──
 _TRASH, _PANEL, _CB, _LAST = {}, {}, {}, {}
-_tl = threading.Lock()
+_tls = threading.Lock()
 
 def remember(chat_id, mid):
     if mid:
