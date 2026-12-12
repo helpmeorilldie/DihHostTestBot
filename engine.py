@@ -18,6 +18,7 @@ import os
 import re
 import smtplib
 import socket
+import ssl
 import threading
 import time
 
@@ -48,6 +49,10 @@ SMTP_RATE = _f("SMTP_RATE", 6)                       # RCPTs / second, all threa
 SMTP_MAX_PER_CONN = int(_f("SMTP_MAX_PER_CONN", 250))
 SESSION_IDLE = 25                                    # seconds before an idle session is re-opened
 MX_TTL = 3600
+
+_TLS_CTX = ssl.create_default_context()
+_TLS_CTX.check_hostname = False      # MX hostnames rarely match their certificates
+_TLS_CTX.verify_mode = ssl.CERT_NONE
 
 CHECKER_URL = os.getenv("CHECKER_URL", "").strip().rstrip("/")
 CHECKER_KEY = os.getenv("CHECKER_KEY", "").strip()
@@ -177,10 +182,19 @@ class _Session:
         self.close()
         s = smtplib.SMTP(timeout=SMTP_TIMEOUT)
         s.connect(self.mx, 25)
+        s._host = self.mx          # older Pythons leave this empty -> starttls() raises ValueError
         s.ehlo(SMTP_HELO)
         if s.has_extn("starttls"):
-            s.starttls()
-            s.ehlo(SMTP_HELO)
+            try:
+                s.starttls(context=_TLS_CTX)
+                s.ehlo(SMTP_HELO)
+            except (ssl.SSLError, ValueError, smtplib.SMTPException):
+                # server refused / broke TLS: carry on in plain text (only a RCPT probe, nothing sensitive)
+                s.close()
+                s = smtplib.SMTP(timeout=SMTP_TIMEOUT)
+                s.connect(self.mx, 25)
+                s._host = self.mx
+                s.ehlo(SMTP_HELO)
         self.smtp = s
         self.in_txn = False
         self.budget = SMTP_MAX_PER_CONN
@@ -237,7 +251,7 @@ def _local_check(email):
         try:
             code, text = sess.rcpt(email)
             status, _detail = classify(code, text)
-        except (smtplib.SMTPException, socket.timeout, OSError) as e:
+        except (smtplib.SMTPException, socket.timeout, OSError, ValueError) as e:
             status = "UNKNOWN"
             STATS["last_err"] = f"{type(e).__name__}: {e}"[:160]
             sess.close()
@@ -297,6 +311,7 @@ def diagnose():
         try:
             s = smtplib.SMTP(timeout=8)
             s.connect(mx, 25)
+            s._host = mx
             try:
                 s.quit()
             except Exception:
