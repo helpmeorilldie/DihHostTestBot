@@ -20,6 +20,7 @@ import secrets as _secrets
 import contextlib as _ctx
 import datetime as _dt
 from io import BytesIO
+from dotenv import load_dotenv
 from urllib.parse import quote as _quote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -39,7 +40,7 @@ def _env_int(name, default=0):
         return int(os.getenv(name, "").strip() or default)
     except ValueError:
         return default
-
+load_dotenv()
 BOT_TOKEN   = os.getenv("BOT_TOKEN", "").strip()
 API_URL     = f"https://api.telegram.org/bot{BOT_TOKEN}"
 OWNER_ID    = _env_int("OWNER_ID")                           # your numeric Telegram id (admin)
