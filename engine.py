@@ -23,7 +23,7 @@ import threading
 import time
 
 import requests
-
+from dotenv import load_dotenv
 try:
     import dns.resolver
     HAVE_DNS = True
@@ -37,7 +37,7 @@ def _f(name, default):
     except ValueError:
         return float(default)
 
-
+load_dotenv()
 SUPPORTED_DOMAINS = ("hi2.in", "telegmail.com")
 
 SMTP_FALLBACK_MX = os.getenv("SMTP_FALLBACK_MX", "mx.checker.in")
