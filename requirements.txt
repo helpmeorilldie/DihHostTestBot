@@ -1,6 +1,7 @@
 python-telegram-bot
 colorama
 Flask
+dotenv
 requests[socks]
 curl_cffi
 telebot
