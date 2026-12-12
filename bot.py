@@ -76,6 +76,22 @@ PLANS = {             # key: name, checks/day (None = unlimited), days, price in
     'unl':  {'name': 'Premium Unlimited', 'limit': None, 'days': 7, 'price': 49},
 }
 
+# ── force-subscribe + join tasks (edit these lists to change the chats) ──
+# The bot MUST be an admin in every chat below, otherwise Telegram will not tell it who has joined.
+FORCE_SUB = [          # a user must be in ALL of these to use the bot (and for a referral to count)
+    {'handle': '@ecochamber',      'kind': 'group'},
+    {'handle': '@linksfromerebus', 'kind': 'channel'},
+    {'handle': '@HitsfromHaze',    'kind': 'channel'},
+]
+# Auto-verified join tasks need the bot to be admin in each chat. Leave this empty and create tasks
+# from the admin panel instead (Tasks -> Add Task): users send a screenshot and you approve it.
+JOIN_TASKS = []        # [{'handle': '@chat', 'kind': 'group'|'channel', 'reward': 25}, ...]
+
+# ── auto-reply in groups ──
+GROUP_USER_COOLDOWN = 120    # seconds before the bot answers the same person again
+GROUP_CHAT_COOLDOWN = 20     # seconds between any two auto-replies in one group
+DEFAULT_TRIGGER_WORDS = ['hi2', 'fake mail', 'fakemail', 'telegmail']
+
 SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 spy28, reset = "\033[96m", "\033[0m"
 
@@ -334,11 +350,30 @@ def init_db():
         CREATE TABLE IF NOT EXISTS task_subs(
             id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
             file_id TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL, reviewed_at INTEGER);
+        CREATE TABLE IF NOT EXISTS join_claims(
+            user_id INTEGER NOT NULL, chat TEXT NOT NULL, reward INTEGER NOT NULL, ts INTEGER NOT NULL,
+            PRIMARY KEY(user_id, chat));
+        CREATE TABLE IF NOT EXISTS ban_notices(
+            user_id INTEGER NOT NULL, chat TEXT NOT NULL, status TEXT NOT NULL, ts INTEGER NOT NULL,
+            PRIMARY KEY(user_id, chat));
+        CREATE TABLE IF NOT EXISTS group_settings(
+            chat_id INTEGER PRIMARY KEY, title TEXT, enabled INTEGER NOT NULL DEFAULT 1, added_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS trigger_words(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL UNIQUE);
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
         """)
+        if not con.execute("SELECT 1 FROM settings WHERE key='words_seeded'").fetchone():
+            for w in DEFAULT_TRIGGER_WORDS:        # seeded once, so words you delete never come back
+                con.execute("INSERT OR IGNORE INTO trigger_words(word) VALUES(?)", (w,))
+            con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('words_seeded','1')")
         for _col, _typ in (("bonus", "INTEGER NOT NULL DEFAULT 0"), ("bonus_used", "INTEGER NOT NULL DEFAULT 0"),
                            ("referred_by", "INTEGER"), ("ref_count", "INTEGER NOT NULL DEFAULT 0")):
             try: con.execute(f"ALTER TABLE users ADD COLUMN {_col} {_typ}")
             except Exception: pass
+        try:        # referral is paid only after the new user joined every required chat
+            con.execute("ALTER TABLE users ADD COLUMN ref_paid INTEGER NOT NULL DEFAULT 0")
+            con.execute("UPDATE users SET ref_paid=1 WHERE referred_by IS NOT NULL")   # old referrals were paid already
+        except Exception: pass
 
 _IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
 def _now():   return int(time.time())
@@ -584,25 +619,17 @@ def register(frm, ref=None):
     if not uid: return
     name = ((frm.get('first_name') or '') + ' ' + (frm.get('last_name') or '')).strip()
     un = frm.get('username') or ''
-    new = False; credited = None
+    new = False
     with db() as con:
         if con.execute("SELECT 1 FROM users WHERE user_id=?", (uid,)).fetchone():
             con.execute("UPDATE users SET username=?, name=?, last_seen=? WHERE user_id=?", (un, name, _now(), uid))
         else:
+            # remember who referred this brand-new user; the referrer is paid later, by credit_referral(),
+            # once the new user has joined every required chat
             rb = ref if (ref and ref != uid and con.execute("SELECT 1 FROM users WHERE user_id=?", (ref,)).fetchone()) else None
             con.execute("INSERT INTO users(user_id,username,name,joined_at,last_seen,referred_by) VALUES(?,?,?,?,?,?)",
                         (uid, un, name, _now(), _now(), rb)); new = True
-            if rb:      # brand-new user came through a referral link -> reward the referrer
-                con.execute("UPDATE users SET bonus=COALESCE(bonus,0)+?, ref_count=COALESCE(ref_count,0)+1 WHERE user_id=?",
-                            (REF_BONUS, rb)); credited = rb
         total = con.execute("SELECT COUNT(*) n FROM users").fetchone()['n']
-    if credited:
-        send_message(credited, "\n".join([
-            bq(f"{E('party')} {sc('New referral!')}"), "",
-            row('user', 'Joined', esc(name or 'User')),
-            row('bolt', 'You Got', f"+{REF_BONUS} {sc('bonus checks')}"),
-            row('star', 'Bonus Balance', bonus_of(credited))]),
-            reply_markup=kb([btn('Free Checks', 'party', callback_data='free')]))
     if new:
         log(f"{P('title')} <b>{sc('New user')}</b> #{total}\n{_utag(uid, name, un)}\n"
             f"{P('calendar')} {_fmt(_now())}")
@@ -994,7 +1021,7 @@ def admin_kb():
         [btn('Check Report', 'stats', style='primary', callback_data='acheck')],
         [btn('Backup Now', 'box', callback_data='abackup'), btn('Restore Backup', 'lock', style='danger', callback_data='arestore')],
         [btn('Create Token', 'lock', callback_data='atoken'), btn('Tokens', 'box', callback_data='atokens')],
-        [btn('Tasks', 'pin', callback_data='atasks')],
+        [btn('Tasks', 'pin', callback_data='atasks'), btn('Group Replies', 'group', callback_data='agr')],
         [btn('Main Menu', 'home', callback_data='back_menu')])
 
 def _admin_stats_text():
@@ -1033,6 +1060,8 @@ def _admin_help_text():
         "<code>/token [CODE] checks max_users [days]</code>",
         "<code>/tokens</code>  <code>/deltoken CODE</code>  <code>/tasks</code>",
         "<code>/givechecks @username number</code>",
+        "<code>/words</code>  <code>/addword word, word</code>  <code>/delword word</code>",
+        "<code>/groupreply on|off</code>  (in a group: <code>/stopreply</code> <code>/startreply</code>)",
         "<code>/smtp</code>"])
 
 def _userinfo_text(r):
@@ -1246,7 +1275,7 @@ def refer_text(uid):
              row('group', 'Referred', int(r['ref_count'] or 0) if r else 0),
              row('star', 'Bonus Balance', bonus_of(uid)), SEP]
     if link: lines += [f"{E('link')} {sc('Your link')}", f"<code>{esc(link)}</code>", "",
-                       f"{E('pin')} {sc('You get the bonus when a NEW user starts the bot with your link.')}"]
+                       f"{E('pin')} {sc('You get the bonus when a NEW user starts the bot with your link and joins all the required channels.')}"]
     else:    lines.append(f"{E('warn')} {sc('Link is unavailable right now, try again later.')}")
     return "\n".join(lines)
 
@@ -1268,9 +1297,13 @@ def task_status(uid, tid):
 def tasks_screen(uid):
     with db() as con: ts = con.execute("SELECT * FROM tasks WHERE active=1 ORDER BY id DESC LIMIT 20").fetchall()
     lines = [bq(f"{E('pin')} {sc('Tasks')}"), "", row('bolt', 'Bonus Balance', bonus_of(uid)), SEP]
-    if not ts: lines.append(sc('No tasks right now. Check back soon!'))
-    else: lines.append(f"{E('pin')} {sc('Pick a task, finish it and send a screenshot as proof.')}")
+    if JOIN_TASKS: lines.append(f"{E('channel')} {sc('Join tasks are verified automatically. One reward per chat.')}")
+    if ts: lines.append(f"{E('pin')} {sc('Pick a task, finish it and send a screenshot as proof.')}")
+    elif not JOIN_TASKS: lines.append(sc('No tasks right now. Check back soon!'))
     rows = []
+    for i, jt in enumerate(JOIN_TASKS):
+        mark = '✅ ' if jt_done(uid, jt['handle']) else ''
+        rows.append([btn(f"{mark}Join {jt['handle']} (+{jt['reward']})", _kind_emoji(jt['kind']), callback_data=f"jt:{i}")])
     for t in ts:
         mark = {'approved': '✅ ', 'pending': '⏳ '}.get(task_status(uid, t['id']), '')
         rows.append([btn(f"{mark}{t['title']} (+{t['reward']})", 'pin', callback_data=f"task:{t['id']}")])
@@ -1290,6 +1323,176 @@ def task_detail(uid, tid):
         rows.append([btn('Submit Proof', 'camera', style='success', callback_data=f"tsub:{tid}")])
     rows.append([btn('Back To Tasks', 'home', callback_data='tasks')])
     return text, kb(*rows)
+
+# ── force-subscribe, referral payout, join tasks ──
+_MEM, _MEM_TTL, _WARNED = {}, 90, set()      # (uid, chat) -> (is_member, time) ; chats we already warned about
+
+def _kind_emoji(kind): return 'channel' if kind == 'channel' else 'group'
+def _join_url(handle): return "https://t.me/" + handle.lstrip('@')
+
+def _warn_owner(handle, why):
+    print(f"{spy28}[!] cannot check membership of {handle}: {why}{reset}")
+    if OWNER_ID and handle.lower() not in _WARNED:
+        _WARNED.add(handle.lower())
+        send_message(OWNER_ID, "\n".join([bq(f"{E('warn')} {sc('Force-join problem')}"), "",
+            row('channel', 'Chat', esc(handle)), row('err', 'Telegram Says', esc(why)), SEP,
+            sc('Make the bot an admin in that chat and check the username.')]))
+
+def chat_status(uid, handle, fresh=False):
+    """'joined' | 'banned' | 'left', or None when Telegram cannot tell (bot not in that chat, bad username, network)."""
+    key = (uid, handle.lower()); hit = _MEM.get(key)
+    if hit and not fresh and time.time() - hit[1] < _MEM_TTL: return hit[0]
+    r = _call('getChatMember', {'chat_id': handle, 'user_id': uid}, timeout=10)
+    if not r.get('ok'):
+        if r.get('description'): _warn_owner(handle, r['description'])
+        return None
+    res = r.get('result') or {}; st = res.get('status')
+    if st in ('creator', 'administrator', 'member') or (st == 'restricted' and bool(res.get('is_member'))): out = 'joined'
+    elif st == 'kicked': out = 'banned'
+    else: out = 'left'
+    if out != 'left':                       # people who have not joined are re-checked every time
+        if len(_MEM) > 20000: _MEM.clear()
+        _MEM[key] = (out, time.time())
+    return out
+
+def is_member(uid, handle, fresh=False):
+    """True / False, or None when Telegram cannot tell."""
+    st = chat_status(uid, handle, fresh)
+    return None if st is None else (st == 'joined')
+
+def _ban_text(uid, handle, verdict=''):
+    return "\n".join([bq(f"{E('ban')} {sc('Banned from a required chat')}"), "",
+        row('user', 'User', _utag_id(uid)), row('channel', 'Chat', esc(handle)), SEP,
+        f"{E('ok')} {sc('The user can still use the bot. Unban lets them join; Ignore just closes this.')}"]
+        + (["", verdict] if verdict else []))
+
+def _ban_notice(uid, handle, idx):
+    """Tell the admins once that a user is banned from a required chat. Their access is never affected."""
+    with db() as con:
+        r = con.execute("SELECT status FROM ban_notices WHERE user_id=? AND chat=?", (uid, handle.lower())).fetchone()
+        if r and r['status'] in ('pending', 'ignored'): return
+        con.execute("INSERT OR REPLACE INTO ban_notices(user_id,chat,status,ts) VALUES(?,?, 'pending', ?)",
+                    (uid, handle.lower(), _now()))
+    markup = kb([btn('Unban', 'ok', style='success', callback_data=f"bnu:{uid}:{idx}"),
+                 btn('Ignore', 'err', callback_data=f"bni:{uid}:{idx}")])
+    for a in sorted({x for x in [OWNER_ID, *ADMIN_IDS] if x}):
+        send_message(a, _ban_text(uid, handle), reply_markup=markup)
+
+def _ban_review(cb, unban):
+    if not is_admin(cb['from']['id']): return answer_callback(cb['id'], 'Not allowed.', True)
+    try: _x, uid_s, idx_s = cb['data'].split(':'); uid = int(uid_s); idx = int(idx_s); handle = FORCE_SUB[idx]['handle']
+    except Exception: return answer_callback(cb['id'])
+    with db() as con:
+        r = con.execute("SELECT status FROM ban_notices WHERE user_id=? AND chat=?", (uid, handle.lower())).fetchone()
+    if not r or r['status'] != 'pending': return answer_callback(cb['id'], 'Already handled.', True)
+    if unban:
+        res = _call('unbanChatMember', {'chat_id': handle, 'user_id': uid, 'only_if_is_banned': 'true'}, timeout=15)
+        if not res.get('ok'):
+            return answer_callback(cb['id'], ('Telegram refused: ' + str(res.get('description', 'no answer')))[:180], True)
+        status, verdict = 'unbanned', f"{E('ok')} <b>{sc('Unbanned')}</b>"
+    else:
+        status, verdict = 'ignored', f"{E('err')} <b>{sc('Ignored')}</b>"
+    with db() as con:
+        con.execute("UPDATE ban_notices SET status=?, ts=? WHERE user_id=? AND chat=?", (status, _now(), uid, handle.lower()))
+    _MEM.pop((uid, handle.lower()), None)
+    answer_callback(cb['id'], 'Done.')
+    msg = cb.get('message') or {}
+    if msg.get('chat'): _edit_raw(msg['chat']['id'], msg['message_id'], _ban_text(uid, handle, verdict), kb())
+    log(f"{P('ban')} <b>{sc('Ban notice')}</b> {esc(handle)} ➛ {status}\n{_utag_id(uid)}")
+
+def fs_state(uid, fresh=False):
+    """-> (missing, banned). `missing` = required chats the user has not joined (they must join them).
+    `banned` = required chats the user is banned from: they cannot join those, so they are let through
+    and the admins are told. A chat Telegram cannot check (bot not admin there) never locks anyone out."""
+    if is_admin(uid): return [], []
+    miss, banned = [], []
+    for i, c in enumerate(FORCE_SUB):
+        st = chat_status(uid, c['handle'], fresh)
+        if st == 'left': miss.append(c)
+        elif st == 'banned':
+            banned.append(c)
+            try: _ban_notice(uid, c['handle'], i)
+            except Exception as e: print(f"{spy28}[!] ban notice: {e}{reset}")
+    return miss, banned
+
+def fs_missing(uid, fresh=False):
+    return fs_state(uid, fresh)[0]
+
+def fs_text(miss):
+    left = {c['handle'] for c in miss}
+    lines = [bq(f"{E('lock')} {sc('Join to continue')}"), "",
+             f"{E('pin')} {sc('Join every chat below, then tap Verify.')}", SEP]
+    for c in FORCE_SUB:
+        lines.append(f"{E('err') if c['handle'] in left else E('ok')} {esc(c['handle'])} · {sc(c['kind'])}")
+    lines += [SEP, f"{E('group')} {sc('Referral rewards also need all of these.')}"]
+    return "\n".join(lines)
+
+def fs_kb(miss):
+    rows = [[btn(f"Join {c['handle']}", _kind_emoji(c['kind']), url=_join_url(c['handle']))] for c in miss]
+    rows.append([btn("I've Joined, Verify", 'ok', style='success', callback_data='fs_check')])
+    return kb(*rows)
+
+def credit_referral(uid):
+    """Pay the referrer ONCE, and only after the new user started the bot AND joined every required chat."""
+    with db() as con:
+        r = con.execute("SELECT referred_by, ref_paid, name FROM users WHERE user_id=?", (uid,)).fetchone()
+        if not r or not r['referred_by'] or r['ref_paid']: return
+        if not con.execute("UPDATE users SET ref_paid=1 WHERE user_id=? AND COALESCE(ref_paid,0)=0", (uid,)).rowcount: return
+        rb = r['referred_by']
+        con.execute("UPDATE users SET bonus=COALESCE(bonus,0)+?, ref_count=COALESCE(ref_count,0)+1 WHERE user_id=?", (REF_BONUS, rb))
+    send_message(rb, "\n".join([
+        bq(f"{E('party')} {sc('New referral!')}"), "",
+        row('user', 'Joined', esc(r['name'] or 'User')),
+        row('bolt', 'You Got', f"+{REF_BONUS} {sc('bonus checks')}"),
+        row('star', 'Bonus Balance', bonus_of(rb))]),
+        reply_markup=kb([btn('Free Checks', 'party', callback_data='free')]))
+    log(f"{P('group')} <b>{sc('Referral paid')}</b>\n{_utag_id(rb)} ➛ +{REF_BONUS}\n{sc('Referred')}: {_utag_id(uid)}")
+
+def fs_guard_message(uid, chat, mid):
+    """True = may continue. False = the join screen was shown (their message is removed)."""
+    miss, banned = fs_state(uid)
+    if miss:
+        tidy(chat, mid); sweep(chat)
+        show_panel(chat, fs_text(miss), fs_kb(miss)); return False
+    if not banned: credit_referral(uid)       # a banned user has not really joined, so no referral reward
+    return True
+
+def jt_done(uid, handle):
+    with db() as con:
+        return bool(con.execute("SELECT 1 FROM join_claims WHERE user_id=? AND chat=?", (uid, handle.lower())).fetchone())
+
+def jt_detail(uid, i):
+    if not (0 <= i < len(JOIN_TASKS)): return None, None
+    jt = JOIN_TASKS[i]; done = jt_done(uid, jt['handle'])
+    text = "\n".join([bq(f"{E(_kind_emoji(jt['kind']))} {sc('Join task')}"), "",
+        row('link', 'Chat', f"{esc(jt['handle'])} · {sc(jt['kind'])}"),
+        row('bolt', 'Reward', f"+{jt['reward']} {sc('checks')}"), SEP,
+        f"{E('pin')} {sc('Join, then tap Verify. The reward is given once.')}"]
+        + (["", f"{E('ok')} {sc('Completed')}"] if done else []))
+    rows = []
+    if not done:
+        rows.append([btn('Join', _kind_emoji(jt['kind']), url=_join_url(jt['handle']))])
+        rows.append([btn('Verify', 'ok', style='success', callback_data=f"jv:{i}")])
+    rows.append([btn('Back To Tasks', 'home', callback_data='tasks')])
+    return text, kb(*rows)
+
+def _claim_join(cb, i):
+    uid = cb['from']['id']
+    if not (0 <= i < len(JOIN_TASKS)): return answer_callback(cb['id'])
+    jt = JOIN_TASKS[i]
+    if jt_done(uid, jt['handle']): return answer_callback(cb['id'], 'You already claimed this reward.', True)
+    res = is_member(uid, jt['handle'], fresh=True)
+    if res is None: return answer_callback(cb['id'], 'Cannot verify right now. Please try again later.', True)
+    if res is False: return answer_callback(cb['id'], 'You have not joined yet. Join first, then tap Verify.', True)
+    with db() as con:
+        got = con.execute("INSERT OR IGNORE INTO join_claims(user_id,chat,reward,ts) VALUES(?,?,?,?)",
+                          (uid, jt['handle'].lower(), jt['reward'], _now())).rowcount
+        if got: con.execute("UPDATE users SET bonus=COALESCE(bonus,0)+? WHERE user_id=?", (jt['reward'], uid))
+    if not got: return answer_callback(cb['id'], 'You already claimed this reward.', True)
+    answer_callback(cb['id'], f"+{jt['reward']} checks added!")
+    t_, k_ = jt_detail(uid, i)
+    if t_: safe_edit(cb, t_, k_)
+    log(f"{P('ok')} <b>{sc('Join task done')}</b> {esc(jt['handle'])} ➛ +{jt['reward']}\n{_utag_id(uid)}")
 
 def _task_caption(sid, verdict=''):
     with db() as con:
@@ -1379,7 +1582,8 @@ def _admin_command(uid, chat, m, text):
     usage = lambda s: notice(chat, "Usage: <code>" + s + "</code>", ttl=10)
     nf = lambda: notice(chat, f"{E('warn')} {sc('User not found. They must have started the bot.')}", ttl=8)
     known = ('/admin', '/stats', '/backup', '/restore', '/token', '/tokens', '/deltoken', '/tasks', '/givechecks',
-             '/users', '/userinfo', '/premium', '/removepremium', '/setlimit', '/ban', '/unban', '/smtp', '/proxies', '/msg')
+             '/users', '/userinfo', '/premium', '/removepremium', '/setlimit', '/ban', '/unban', '/smtp', '/proxies', '/msg',
+             '/words', '/addword', '/delword', '/groupreply')
     if cmd not in known: return False
     tidy(chat, m['message_id'])
     if cmd == '/admin':
@@ -1456,6 +1660,20 @@ def _admin_command(uid, chat, m, text):
         with db() as con: con.execute("UPDATE users SET banned=? WHERE user_id=?", (1 if cmd == '/ban' else 0, r['user_id']))
         notice(chat, f"{E('ok')} {esc(_label(r))} ➛ {sc('banned') if cmd == '/ban' else sc('unbanned')}", ttl=10)
         log(f"{P('ban')} <b>{sc('Banned') if cmd == '/ban' else sc('Unbanned')}</b>\n{_utag_id(r['user_id'])}"); return True
+    if cmd == '/words':
+        ws = [r['word'] for r in gr_words()]
+        notice(chat, f"{E('pin')} <b>{sc('Trigger words')}</b> ({sc('auto reply')} "
+                     f"{sc('on') if gr_global_on() else sc('off')})\n" + (", ".join(f"<code>{esc(w)}</code>" for w in ws) or sc('None')), ttl=30); return True
+    if cmd == '/addword':
+        if not a: usage('/addword word, another word'); return True
+        notice(chat, f"{E('ok')} {gr_add_words(' '.join(a))} {sc('word(s) added.')}", ttl=8); return True
+    if cmd == '/delword':
+        if not a: usage('/delword word'); return True
+        notice(chat, f"{E('ok')} {sc('Removed.')}" if gr_del_word(word=' '.join(a)) else f"{E('warn')} {sc('Word not found.')}", ttl=8); return True
+    if cmd == '/groupreply':
+        if len(a) != 1 or a[0].lower() not in ('on', 'off'): usage('/groupreply on|off'); return True
+        setting_set('group_reply', '1' if a[0].lower() == 'on' else '0')
+        notice(chat, f"{E('ok')} {sc('Group auto replies')} ➛ {sc(a[0].lower())}", ttl=8); return True
     if cmd in ('/smtp', '/proxies'):
         threading.Thread(target=lambda: notice(chat, smtp_report(), ttl=40), daemon=True).start(); return True
     if cmd == '/msg':
@@ -1548,6 +1766,12 @@ def _handle_state_message(uid, chat, m, st):
         if not text: return
         STATE[uid] = {'k': 'tk_r', 'title': st['title'], 'desc': text[:800]}; sweep(chat)
         remember(chat, send_message(chat, f"{E('bolt')} {sc('How many checks should this task give? Send a number.')}"))
+    elif k == 'gw_add' and is_admin(uid):
+        tidy(chat, mid)
+        if not text: return
+        n = gr_add_words(text); STATE.pop(uid, None); sweep(chat)
+        notice(chat, f"{E('ok')} {n} {sc('word(s) added.')}", ttl=5)
+        t_, k_ = gr_screen(); show_panel(chat, t_, k_)
     elif k == 'tk_r' and is_admin(uid):
         tidy(chat, mid)
         if not text.isdigit() or int(text) < 1:
@@ -1567,16 +1791,33 @@ def _handle_callback(cb):
     register(frm)
     if is_banned(uid) and not is_admin(uid):
         answer_callback(cb['id'], 'Access disabled.', True); return True
+    # force-subscribe gate (admins skip it); the Verify button forces a fresh membership check
+    verify = (data == 'fs_check')
+    miss, banned = fs_state(uid, fresh=verify)
+    if miss:
+        answer_callback(cb['id'], 'You have not joined all the chats yet.' if verify else None, verify)
+        safe_edit(cb, fs_text(miss), fs_kb(miss)); return True
+    if not banned: credit_referral(uid)
+    if verify:
+        answer_callback(cb['id'], 'Verified!')
+        STATE.pop(uid, None)
+        if chat: sweep(chat, keep=mid); _CB[chat] = (mid, bool(msg.get('photo'))); send_welcome(chat)
+        return True
+    if data.startswith('jv:') and data[3:].isdigit():
+        _claim_join(cb, int(data[3:])); return True
     if data in ('mode_single', 'mode_bulk', 'back_menu'):
         STATE.pop(uid, None)
         if chat: sweep(chat, keep=mid)
         if data == 'back_menu': _CB[chat] = (mid, bool(msg.get('photo')))
         return False
     admin_data = data in ('admin', 'astats', 'ausers', 'apremium', 'abroadcast', 'aexport', 'aban', 'auserinfo',
-                          'amsg', 'abc_go', 'abc_no', 'acheck', 'abackup', 'arestore', 'atoken', 'atokens', 'atasks', 'atkadd') \
-                 or data.startswith(('payok:', 'payno:', 'tkok:', 'tkno:', 'tkdel:', 'tokdel:'))
+                          'amsg', 'abc_go', 'abc_no', 'acheck', 'abackup', 'arestore', 'atoken', 'atokens', 'atasks', 'atkadd',
+                          'agr', 'agrall', 'gradd', 'grdel') \
+                 or data.startswith(('payok:', 'payno:', 'tkok:', 'tkno:', 'tkdel:', 'tokdel:', 'bnu:', 'bni:', 'grt:', 'gwd:'))
     if admin_data and not is_admin(uid):
         answer_callback(cb['id'], 'Not allowed.', True); return True
+    if data.startswith(('bnu:', 'bni:')):
+        _ban_review(cb, data.startswith('bnu:')); return True
     if data.startswith('payok:') or data.startswith('payno:'):
         _review(cb, data.startswith('payok:')); return True
     if data.startswith(('tkok:', 'tkno:')):
@@ -1655,6 +1896,9 @@ def _handle_callback(cb):
         safe_edit(cb, refer_text(uid), refer_kb(uid))
     elif data == 'tasks':
         sweep(chat, keep=mid); t_, k_ = tasks_screen(uid); safe_edit(cb, t_, k_)
+    elif data.startswith('jt:') and data[3:].isdigit():
+        t_, k_ = jt_detail(uid, int(data[3:]))
+        if t_: safe_edit(cb, t_, k_)
     elif data.startswith('task:') and data[5:].isdigit():
         t_, k_ = task_detail(uid, int(data[5:]))
         if t_: safe_edit(cb, t_, k_)
@@ -1683,6 +1927,24 @@ def _handle_callback(cb):
     elif data.startswith('tkdel:') and data[6:].isdigit():
         with db() as con: con.execute("UPDATE tasks SET active=0 WHERE id=?", (int(data[6:]),))
         t_, k_ = admin_tasks_screen(); safe_edit(cb, t_, k_)
+    elif data == 'agr':
+        t_, k_ = gr_screen(); safe_edit(cb, t_, k_)
+    elif data == 'agrall':
+        setting_set('group_reply', '0' if gr_global_on() else '1')
+        t_, k_ = gr_screen(); safe_edit(cb, t_, k_)
+    elif data == 'gradd':
+        STATE[uid] = {'k': 'gw_add'}
+        remember(chat, send_message(chat, f"{E('pin')} {sc('Send the words to add, separated by commas or new lines.')}\n"
+                                          f"{sc('Example')}: <code>hi2 mail, tg fake mail</code>\n{sc('Send /cancel to stop.')}"))
+    elif data == 'grdel':
+        t_, k_ = gr_del_screen(); safe_edit(cb, t_, k_)
+    elif data.startswith('gwd:') and data[4:].isdigit():
+        gr_del_word(wid=int(data[4:])); t_, k_ = gr_del_screen(); safe_edit(cb, t_, k_)
+    elif data.startswith('grt:') and data[4:].lstrip('-').isdigit():
+        cid = int(data[4:])
+        with db() as con: r = con.execute("SELECT enabled, title FROM group_settings WHERE chat_id=?", (cid,)).fetchone()
+        if r: gr_set_group(cid, not r['enabled'], r['title'] or '')
+        t_, k_ = gr_screen(); safe_edit(cb, t_, k_)
     elif data == 'aban':
         safe_edit(cb, "\n".join([bq(f"{E('ban')} {sc('Ban / unban')}"), "", "<code>/ban @username</code>", "<code>/unban @username</code>"]), admin_kb())
     elif data == 'auserinfo':
@@ -1708,10 +1970,131 @@ def _handle_callback(cb):
         return False
     return True
 
+# ─────────────────────────── group auto-reply ──────────────────────────────
+# In groups the bot is silent, EXCEPT when someone writes one of the trigger words
+# (hi2, fake mail, telegmail ...): then it points them to the bot. Admins can switch this off
+# per group (/stopreply in the group, or the admin panel) and edit the word list.
+_GR = {'regex': None, 'ts': 0.0, 'groups': {}}
+_GR_LAST_CHAT, _GR_LAST_USER = {}, {}
+
+def setting_get(key, default=''):
+    with db() as con: r = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return r['value'] if r else default
+
+def setting_set(key, value):
+    with db() as con: con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, str(value)))
+
+def gr_global_on(): return setting_get('group_reply', '1') == '1'
+
+def gr_words():
+    with db() as con: return con.execute("SELECT id, word FROM trigger_words ORDER BY word").fetchall()
+
+def gr_add_words(text):
+    n = 0
+    with db() as con:
+        for w in _re.split(r'[,\n]+', (text or '').lower()):
+            w = ' '.join(w.split())
+            if 2 <= len(w) <= 40 and con.execute("INSERT OR IGNORE INTO trigger_words(word) VALUES(?)", (w,)).rowcount: n += 1
+    _GR['ts'] = 0.0; return n
+
+def gr_del_word(wid=None, word=None):
+    with db() as con:
+        n = (con.execute("DELETE FROM trigger_words WHERE id=?", (wid,)) if wid is not None
+             else con.execute("DELETE FROM trigger_words WHERE word=?", (' '.join((word or '').lower().split()),))).rowcount
+    _GR['ts'] = 0.0; return n
+
+def _gr_regex():
+    """One compiled pattern for all words (whole words only, so 'hi2' does not match 'chi2x'). None = no words."""
+    if time.time() - _GR['ts'] < 30: return _GR['regex']
+    pats = [r'(?<![a-z0-9])' + r'\s+'.join(_re.escape(p) for p in r['word'].split()) + r'(?![a-z0-9])'
+            for r in gr_words() if r['word'].strip()]
+    _GR['regex'] = _re.compile('|'.join(pats), _re.I) if pats else None
+    _GR['ts'] = time.time(); return _GR['regex']
+
+def gr_group(chat_id, title=''):
+    """Is auto-reply on for this group? (the group is registered the first time the bot sees it)"""
+    c = _GR['groups'].get(chat_id)
+    if c and time.time() - c[1] < 30: return c[0]
+    with db() as con:
+        r = con.execute("SELECT enabled FROM group_settings WHERE chat_id=?", (chat_id,)).fetchone()
+        if not r:
+            con.execute("INSERT OR IGNORE INTO group_settings(chat_id,title,enabled,added_at) VALUES(?,?,1,?)", (chat_id, title, _now()))
+        en = bool(r['enabled']) if r else True
+    _GR['groups'][chat_id] = (en, time.time()); return en
+
+def gr_set_group(chat_id, enabled, title=''):
+    with db() as con:
+        con.execute("INSERT OR IGNORE INTO group_settings(chat_id,title,enabled,added_at) VALUES(?,?,?,?)", (chat_id, title, int(enabled), _now()))
+        con.execute("UPDATE group_settings SET enabled=? WHERE chat_id=?", (int(enabled), chat_id))
+    _GR['groups'].pop(chat_id, None)
+
+def _chat_admin(chat, uid):
+    r = _call('getChatMember', {'chat_id': chat, 'user_id': uid}, timeout=10)
+    return (r.get('result') or {}).get('status') in ('creator', 'administrator')
+
+def _handle_group_message(m):
+    chat = m['chat']['id']; title = m['chat'].get('title') or ''
+    frm = m.get('from') or {}; uid = frm.get('id')
+    if not uid or frm.get('is_bot'): return
+    text = (m.get('text') or m.get('caption') or '').strip()
+    if not text: return
+    me = bot_username()
+    if text.startswith('/'):                       # the only commands the bot obeys in a group
+        name, _s, tag = text.split()[0][1:].partition('@')
+        if tag and tag.lower() != me.lower(): return              # meant for another bot
+        if name.lower() in ('stopreply', 'startreply') and (is_admin(uid) or _chat_admin(chat, uid)):
+            on = name.lower() == 'startreply'; gr_set_group(chat, on, title)
+            send_message(chat, f"{E('ok') if on else E('ban')} " + ("Auto replies are now ON in this group." if on else
+                         "Auto replies are now OFF in this group. Send /startreply to turn them back on."),
+                         reply_parameters=json.dumps({'message_id': m['message_id'], 'allow_sending_without_reply': True}))
+        return
+    if not me or not gr_global_on() or not gr_group(chat, title): return
+    rx = _gr_regex()
+    if not rx or not rx.search(text): return
+    now = time.time()
+    if now - _GR_LAST_CHAT.get(chat, 0) < GROUP_CHAT_COOLDOWN or now - _GR_LAST_USER.get((chat, uid), 0) < GROUP_USER_COOLDOWN: return
+    if len(_GR_LAST_USER) > 5000: _GR_LAST_USER.clear()
+    _GR_LAST_CHAT[chat] = now; _GR_LAST_USER[(chat, uid)] = now
+    link = f"https://t.me/{me}"
+    send_message(chat, f'{E("mail")} Use <a href="{link}">Erebus Fake Mail checker</a>\n{E("bot")} @{esc(me)}',
+                 reply_markup=kb([btn('Open Bot', 'mail', url=link)]),
+                 reply_parameters=json.dumps({'message_id': m['message_id'], 'allow_sending_without_reply': True}))
+
+def gr_screen():
+    ws = gr_words(); on = gr_global_on()
+    with db() as con: gs = con.execute("SELECT * FROM group_settings ORDER BY added_at DESC LIMIT 15").fetchall()
+    lines = [bq(f"{E('group')} {sc('Group replies')}"), "",
+             row('bolt', 'All Groups', sc('On') if on else sc('Off')),
+             row('pin', 'Trigger Words', ', '.join(f"<code>{esc(r['word'])}</code>" for r in ws) or sc('None')), SEP]
+    if gs:
+        lines.append(f"{E('group')} <b>{sc('Groups the bot has seen')}</b>")
+        lines += [f"{'✅' if g['enabled'] else '⏸'} {esc(g['title'] or g['chat_id'])}" for g in gs]
+    else:
+        lines.append(sc('No group seen yet. The bot lists a group after it sees a message there.'))
+    lines += [SEP, f"{E('pin')} {sc('In a group, an admin can also send /stopreply or /startreply.')}"]
+    rows = [[btn('Turn All Off' if on else 'Turn All On', 'ban' if on else 'ok', callback_data='agrall')],
+            [btn('Add Words', 'ok', callback_data='gradd'), btn('Remove Words', 'err', callback_data='grdel')]]
+    rows += [[btn(f"{'Stop' if g['enabled'] else 'Start'} · {(g['title'] or str(g['chat_id']))[:24]}", 'group',
+                  callback_data=f"grt:{g['chat_id']}")] for g in gs]
+    rows.append([btn('Admin Panel', 'admin', callback_data='admin')])
+    return "\n".join(lines), kb(*rows)
+
+def gr_del_screen():
+    ws = gr_words()
+    lines = [bq(f"{E('pin')} {sc('Remove trigger words')}"), "",
+             sc('Tap a word to delete it.') if ws else sc('No words left. Add some or the bot will never reply.')]
+    rows = [[btn(f"Delete {r['word']}", 'err', style='danger', callback_data=f"gwd:{r['id']}")] for r in ws]
+    rows.append([btn('Back', 'home', callback_data='agr')])
+    return "\n".join(lines), kb(*rows)
+
 # ─────────────────────────── messages ──────────────────────────────────────
 def _handle_message(m):
     """True = fully handled here.  False = plain text / /start for the core loop."""
     frm = m.get('from', {}); uid = frm.get('id'); chat = m.get('chat', {}).get('id')
+    if m.get('chat', {}).get('type') in ('group', 'supergroup'):     # groups: silent, except the keyword reply
+        try: _handle_group_message(m)
+        except Exception as e: print(f"{spy28}[!] group msg: {e}{reset}")
+        return True
     if not uid or m.get('chat', {}).get('type') != 'private': return True
     text = (m.get('text') or '').strip(); mid = m['message_id']
     ref = None
@@ -1722,6 +2105,7 @@ def _handle_message(m):
     if is_banned(uid) and not is_admin(uid):
         if text == '/start': tidy(chat, mid)
         notice(chat, f"{E('ban')} {sc('Your access has been disabled.')}", ttl=15); return True
+    if not fs_guard_message(uid, chat, mid): return True       # must join the required chats first
     cmd = text.split()[0].split('@')[0].lower() if text.startswith('/') else ''
     if cmd in ('/start', '/help'):
         STATE.pop(uid, None); tidy(chat, mid); sweep(chat)
