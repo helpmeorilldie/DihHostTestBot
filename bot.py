@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Mail Checker - Telegram bot
   * single + bulk availability checks for @hi2.in / @telegmail.com   (engine.py)
@@ -25,6 +24,7 @@ from urllib.parse import quote as _quote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
+from concurrent.futures import ThreadPoolExecutor
 
 try:
     import qrcode
@@ -40,7 +40,7 @@ def _env_int(name, default=0):
         return int(os.getenv(name, "").strip() or default)
     except ValueError:
         return default
-load_dotenv()
+load_dotenv
 BOT_TOKEN   = os.getenv("BOT_TOKEN", "").strip()
 API_URL     = f"https://api.telegram.org/bot{BOT_TOKEN}"
 OWNER_ID    = _env_int("OWNER_ID")                           # your numeric Telegram id (admin)
@@ -1022,6 +1022,7 @@ def admin_kb():
         [btn('Backup Now', 'box', callback_data='abackup'), btn('Restore Backup', 'lock', style='danger', callback_data='arestore')],
         [btn('Create Token', 'lock', callback_data='atoken'), btn('Tokens', 'box', callback_data='atokens')],
         [btn('Tasks', 'pin', callback_data='atasks'), btn('Group Replies', 'group', callback_data='agr')],
+        [btn('Force Join Check', 'lock', callback_data='afscheck')],
         [btn('Main Menu', 'home', callback_data='back_menu')])
 
 def _admin_stats_text():
@@ -1062,6 +1063,7 @@ def _admin_help_text():
         "<code>/givechecks @username number</code>",
         "<code>/words</code>  <code>/addword word, word</code>  <code>/delword word</code>",
         "<code>/groupreply on|off</code>  (in a group: <code>/stopreply</code> <code>/startreply</code>)",
+        "<code>/fscheck</code>  (test the force-join chats)",
         "<code>/smtp</code>"])
 
 def _userinfo_text(r):
@@ -1179,8 +1181,12 @@ _RFAIL = {}             # uid -> timestamps of wrong redeem codes
 
 def bot_username():
     if not _BOT_USER.get('n'):
-        r = _call('getMe'); _BOT_USER['n'] = (r.get('result') or {}).get('username') or ''
+        r = _call('getMe'); res = r.get('result') or {}
+        _BOT_USER['n'] = res.get('username') or ''; _BOT_USER['id'] = res.get('id') or 0
     return _BOT_USER['n']
+
+def bot_id():
+    bot_username(); return _BOT_USER.get('id') or 0
 
 def _ref_link(uid):
     u = bot_username()
@@ -1325,35 +1331,35 @@ def task_detail(uid, tid):
     return text, kb(*rows)
 
 # ── force-subscribe, referral payout, join tasks ──
-_MEM, _MEM_TTL, _WARNED = {}, 90, set()      # (uid, chat) -> (is_member, time) ; chats we already warned about
+_WARNED = {}      # chat -> time of the last warning sent to the owner
+_FS_POOL = ThreadPoolExecutor(8)
 
 def _kind_emoji(kind): return 'channel' if kind == 'channel' else 'group'
 def _join_url(handle): return "https://t.me/" + handle.lstrip('@')
 
 def _warn_owner(handle, why):
     print(f"{spy28}[!] cannot check membership of {handle}: {why}{reset}")
-    if OWNER_ID and handle.lower() not in _WARNED:
-        _WARNED.add(handle.lower())
+    if OWNER_ID and time.time() - _WARNED.get(handle.lower(), 0) > 1800:       # at most every 30 minutes per chat
+        _WARNED[handle.lower()] = time.time()
         send_message(OWNER_ID, "\n".join([bq(f"{E('warn')} {sc('Force-join problem')}"), "",
             row('channel', 'Chat', esc(handle)), row('err', 'Telegram Says', esc(why)), SEP,
-            sc('Make the bot an admin in that chat and check the username.')]))
+            f"{E('lock')} {sc('Users are BLOCKED until this is fixed, because their membership cannot be verified.')}",
+            sc('Make the bot an admin in that chat and check the username. Send /fscheck to test.')]))
 
 def chat_status(uid, handle, fresh=False):
-    """'joined' | 'banned' | 'left', or None when Telegram cannot tell (bot not in that chat, bad username, network)."""
-    key = (uid, handle.lower()); hit = _MEM.get(key)
-    if hit and not fresh and time.time() - hit[1] < _MEM_TTL: return hit[0]
-    r = _call('getChatMember', {'chat_id': handle, 'user_id': uid}, timeout=10)
+    """Live check, never cached. 'joined' | 'banned' | 'left', or None when Telegram cannot tell
+    (bot is not an admin there, wrong username, network down)."""
+    r = {}
+    for _try in range(2):                   # one retry for a network blip
+        r = _call('getChatMember', {'chat_id': handle, 'user_id': uid}, timeout=10)
+        if r.get('ok') or r.get('description'): break
     if not r.get('ok'):
         if r.get('description'): _warn_owner(handle, r['description'])
         return None
     res = r.get('result') or {}; st = res.get('status')
-    if st in ('creator', 'administrator', 'member') or (st == 'restricted' and bool(res.get('is_member'))): out = 'joined'
-    elif st == 'kicked': out = 'banned'
-    else: out = 'left'
-    if out != 'left':                       # people who have not joined are re-checked every time
-        if len(_MEM) > 20000: _MEM.clear()
-        _MEM[key] = (out, time.time())
-    return out
+    if st in ('creator', 'administrator', 'member') or (st == 'restricted' and bool(res.get('is_member'))): return 'joined'
+    if st == 'kicked': return 'banned'
+    return 'left'
 
 def is_member(uid, handle, fresh=False):
     """True / False, or None when Telegram cannot tell."""
@@ -1394,43 +1400,73 @@ def _ban_review(cb, unban):
         status, verdict = 'ignored', f"{E('err')} <b>{sc('Ignored')}</b>"
     with db() as con:
         con.execute("UPDATE ban_notices SET status=?, ts=? WHERE user_id=? AND chat=?", (status, _now(), uid, handle.lower()))
-    _MEM.pop((uid, handle.lower()), None)
     answer_callback(cb['id'], 'Done.')
     msg = cb.get('message') or {}
     if msg.get('chat'): _edit_raw(msg['chat']['id'], msg['message_id'], _ban_text(uid, handle, verdict), kb())
     log(f"{P('ban')} <b>{sc('Ban notice')}</b> {esc(handle)} ➛ {status}\n{_utag_id(uid)}")
 
 def fs_state(uid, fresh=False):
-    """-> (missing, banned). `missing` = required chats the user has not joined (they must join them).
-    `banned` = required chats the user is banned from: they cannot join those, so they are let through
-    and the admins are told. A chat Telegram cannot check (bot not admin there) never locks anyone out."""
-    if is_admin(uid): return [], []
-    miss, banned = [], []
-    for i, c in enumerate(FORCE_SUB):
-        st = chat_status(uid, c['handle'], fresh)
-        if st == 'left': miss.append(c)
-        elif st == 'banned':
-            banned.append(c)
-            try: _ban_notice(uid, c['handle'], i)
-            except Exception as e: print(f"{spy28}[!] ban notice: {e}{reset}")
-    return miss, banned
+    """Live check of every required chat (in parallel). -> (missing, banned, unverified)
+      missing    = chats the user has not joined.
+      banned     = chats the user is banned from. They cannot join those, so a banned user is let through
+                   completely (the other chats are not demanded) and the admins are told.
+      unverified = chats Telegram would not answer for (bot not admin there, wrong username, network).
+                   These BLOCK the user as well: nobody gets in without being verified.
+    Admins skip the check. Nothing is cached, so someone who leaves is locked out on their very next tap."""
+    if is_admin(uid): return [], [], []
+    sts = list(_FS_POOL.map(lambda c: chat_status(uid, c['handle']), FORCE_SUB))
+    miss = [c for c, s in zip(FORCE_SUB, sts) if s == 'left']
+    unk = [c for c, s in zip(FORCE_SUB, sts) if s is None]
+    banned = [c for c, s in zip(FORCE_SUB, sts) if s == 'banned']
+    if banned:
+        for i, (c, s) in enumerate(zip(FORCE_SUB, sts)):
+            if s == 'banned':
+                try: _ban_notice(uid, c['handle'], i)
+                except Exception as e: print(f"{spy28}[!] ban notice: {e}{reset}")
+        return [], banned, []
+    return miss, [], unk
 
 def fs_missing(uid, fresh=False):
-    return fs_state(uid, fresh)[0]
+    """Everything that blocks the user right now (not joined + could not verify)."""
+    miss, _b, unk = fs_state(uid, fresh)
+    return miss + unk
 
-def fs_text(miss):
-    left = {c['handle'] for c in miss}
+def fs_text(miss, unk=()):
+    left = {c['handle'] for c in miss}; cant = {c['handle'] for c in unk}
     lines = [bq(f"{E('lock')} {sc('Join to continue')}"), "",
-             f"{E('pin')} {sc('Join every chat below, then tap Verify.')}", SEP]
+             f"{E('pin')} {sc('You must join every chat below to use the bot, then tap Verify.')}", SEP]
     for c in FORCE_SUB:
-        lines.append(f"{E('err') if c['handle'] in left else E('ok')} {esc(c['handle'])} · {sc(c['kind'])}")
+        mark = E('err') if c['handle'] in left else (E('warn') if c['handle'] in cant else E('ok'))
+        lines.append(f"{mark} {esc(c['handle'])} · {sc(c['kind'])}")
+    if cant:
+        lines += [SEP, f"{E('warn')} {sc('Could not verify some chats right now. Tap Verify to try again in a moment.')}"]
     lines += [SEP, f"{E('group')} {sc('Referral rewards also need all of these.')}"]
     return "\n".join(lines)
 
-def fs_kb(miss):
-    rows = [[btn(f"Join {c['handle']}", _kind_emoji(c['kind']), url=_join_url(c['handle']))] for c in miss]
+def fs_kb(miss, unk=()):
+    rows = [[btn(f"Join {c['handle']}", _kind_emoji(c['kind']), url=_join_url(c['handle']))] for c in [*miss, *unk]]
     rows.append([btn("I've Joined, Verify", 'ok', style='success', callback_data='fs_check')])
     return kb(*rows)
+
+def fs_diag():
+    """Admin /fscheck: can the bot really see who is in each required chat?"""
+    me = bot_id(); lines = [bq(f"{E('lock')} {sc('Force join check')}"), ""]; bad = 0
+    for c in FORCE_SUB:
+        h = c['handle']
+        info = _call('getChat', {'chat_id': h}, timeout=10)
+        if not info.get('ok'):
+            bad += 1; lines.append(f"{E('err')} <b>{esc(h)}</b> ➛ {esc(info.get('description', 'no answer'))}"); continue
+        mem = _call('getChatMember', {'chat_id': h, 'user_id': me}, timeout=10).get('result') or {}
+        st = mem.get('status', 'not in chat')
+        test = _call('getChatMember', {'chat_id': h, 'user_id': OWNER_ID or me}, timeout=10)
+        can = test.get('ok')
+        if st not in ('administrator', 'creator') or not can: bad += 1
+        lines.append(f"{E('ok') if (st in ('administrator', 'creator') and can) else E('err')} <b>{esc(h)}</b> · {esc((info['result'].get('type') or ''))}")
+        lines.append(f"   {sc('Bot')} ➛ {esc(st)} · {sc('can see members')} ➛ {'✅' if can else '❌ ' + esc(test.get('description', ''))}"
+                     f" · {sc('can unban')} ➛ {'✅' if mem.get('can_restrict_members') or st == 'creator' else '⚠️'}")
+    lines += [SEP, f"{E('ok')} {sc('Everything is set.')}" if not bad else
+              f"{E('warn')} {sc('Fix the red items: make the bot an admin in those chats. Until then their members are blocked.')}"]
+    return "\n".join(lines)
 
 def credit_referral(uid):
     """Pay the referrer ONCE, and only after the new user started the bot AND joined every required chat."""
@@ -1450,10 +1486,10 @@ def credit_referral(uid):
 
 def fs_guard_message(uid, chat, mid):
     """True = may continue. False = the join screen was shown (their message is removed)."""
-    miss, banned = fs_state(uid)
-    if miss:
+    miss, banned, unk = fs_state(uid)
+    if miss or unk:
         tidy(chat, mid); sweep(chat)
-        show_panel(chat, fs_text(miss), fs_kb(miss)); return False
+        show_panel(chat, fs_text(miss, unk), fs_kb(miss, unk)); return False
     if not banned: credit_referral(uid)       # a banned user has not really joined, so no referral reward
     return True
 
@@ -1583,7 +1619,7 @@ def _admin_command(uid, chat, m, text):
     nf = lambda: notice(chat, f"{E('warn')} {sc('User not found. They must have started the bot.')}", ttl=8)
     known = ('/admin', '/stats', '/backup', '/restore', '/token', '/tokens', '/deltoken', '/tasks', '/givechecks',
              '/users', '/userinfo', '/premium', '/removepremium', '/setlimit', '/ban', '/unban', '/smtp', '/proxies', '/msg',
-             '/words', '/addword', '/delword', '/groupreply')
+             '/words', '/addword', '/delword', '/groupreply', '/fscheck')
     if cmd not in known: return False
     tidy(chat, m['message_id'])
     if cmd == '/admin':
@@ -1660,6 +1696,8 @@ def _admin_command(uid, chat, m, text):
         with db() as con: con.execute("UPDATE users SET banned=? WHERE user_id=?", (1 if cmd == '/ban' else 0, r['user_id']))
         notice(chat, f"{E('ok')} {esc(_label(r))} ➛ {sc('banned') if cmd == '/ban' else sc('unbanned')}", ttl=10)
         log(f"{P('ban')} <b>{sc('Banned') if cmd == '/ban' else sc('Unbanned')}</b>\n{_utag_id(r['user_id'])}"); return True
+    if cmd == '/fscheck':
+        threading.Thread(target=lambda: notice(chat, fs_diag(), ttl=90), daemon=True).start(); return True
     if cmd == '/words':
         ws = [r['word'] for r in gr_words()]
         notice(chat, f"{E('pin')} <b>{sc('Trigger words')}</b> ({sc('auto reply')} "
@@ -1793,10 +1831,11 @@ def _handle_callback(cb):
         answer_callback(cb['id'], 'Access disabled.', True); return True
     # force-subscribe gate (admins skip it); the Verify button forces a fresh membership check
     verify = (data == 'fs_check')
-    miss, banned = fs_state(uid, fresh=verify)
-    if miss:
-        answer_callback(cb['id'], 'You have not joined all the chats yet.' if verify else None, verify)
-        safe_edit(cb, fs_text(miss), fs_kb(miss)); return True
+    miss, banned, unk = fs_state(uid, fresh=verify)
+    if miss or unk:
+        answer_callback(cb['id'], ('You have not joined all the chats yet.' if miss else
+                                   'Could not verify right now. Please try again in a moment.') if verify else None, verify)
+        safe_edit(cb, fs_text(miss, unk), fs_kb(miss, unk)); return True
     if not banned: credit_referral(uid)
     if verify:
         answer_callback(cb['id'], 'Verified!')
@@ -1812,7 +1851,7 @@ def _handle_callback(cb):
         return False
     admin_data = data in ('admin', 'astats', 'ausers', 'apremium', 'abroadcast', 'aexport', 'aban', 'auserinfo',
                           'amsg', 'abc_go', 'abc_no', 'acheck', 'abackup', 'arestore', 'atoken', 'atokens', 'atasks', 'atkadd',
-                          'agr', 'agrall', 'gradd', 'grdel') \
+                          'agr', 'agrall', 'gradd', 'grdel', 'afscheck') \
                  or data.startswith(('payok:', 'payno:', 'tkok:', 'tkno:', 'tkdel:', 'tokdel:', 'bnu:', 'bni:', 'grt:', 'gwd:'))
     if admin_data and not is_admin(uid):
         answer_callback(cb['id'], 'Not allowed.', True); return True
@@ -1927,6 +1966,8 @@ def _handle_callback(cb):
     elif data.startswith('tkdel:') and data[6:].isdigit():
         with db() as con: con.execute("UPDATE tasks SET active=0 WHERE id=?", (int(data[6:]),))
         t_, k_ = admin_tasks_screen(); safe_edit(cb, t_, k_)
+    elif data == 'afscheck':
+        threading.Thread(target=lambda: notice(chat, fs_diag(), ttl=90), daemon=True).start()
     elif data == 'agr':
         t_, k_ = gr_screen(); safe_edit(cb, t_, k_)
     elif data == 'agrall':
@@ -2239,6 +2280,13 @@ def main():
         print(f"{spy28}[!] qrcode missing - users will only see the UPI id{reset}")
     print(f"{spy28}checker back-end: {engine.MODE_NAME}{reset}")
     _call('deleteWebhook')
+    def _fs_startup():                       # tell the owner right away if force-join cannot be verified
+        time.sleep(5)
+        try:
+            rep = fs_diag()
+            if OWNER_ID and '❌' in rep: send_message(OWNER_ID, rep)
+        except Exception as e: print(f"{spy28}[!] force-join check: {e}{reset}")
+    threading.Thread(target=_fs_startup, daemon=True).start()
     _call('setMyCommands', {'commands': json.dumps([
         {'command': 'start', 'description': 'Main menu'},
         {'command': 'premium', 'description': 'Buy premium'},
