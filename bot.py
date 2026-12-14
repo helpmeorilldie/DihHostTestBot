@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """
 Mail Checker - Telegram bot
   * single + bulk availability checks for @hi2.in / @telegmail.com   (engine.py)
@@ -19,10 +20,8 @@ import secrets as _secrets
 import contextlib as _ctx
 import datetime as _dt
 from io import BytesIO
-from dotenv import load_dotenv
 from urllib.parse import quote as _quote
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
 import requests
 from concurrent.futures import ThreadPoolExecutor
 
@@ -40,7 +39,9 @@ def _env_int(name, default=0):
         return int(os.getenv(name, "").strip() or default)
     except ValueError:
         return default
-load_dotenv
+
+from dotenv import load_dotenv
+load_dotenv()
 BOT_TOKEN   = os.getenv("BOT_TOKEN", "").strip()
 API_URL     = f"https://api.telegram.org/bot{BOT_TOKEN}"
 OWNER_ID    = _env_int("OWNER_ID")                           # your numeric Telegram id (admin)
@@ -189,24 +190,39 @@ def esc(v):  return _html.escape(str(v))
 _TG_EMO = _re.compile(r'<tg-emoji emoji-id="\d+">(.*?)</tg-emoji>', _re.S)
 def _plainify(t): return _TG_EMO.sub(r'\1', t or '')
 
+# One keep-alive connection pool for every Telegram call. Opening a new HTTPS connection per call
+# (TLS handshake) was a big part of the lag; reusing connections removes it.
+_SESS = requests.Session()
+_SESS.mount('https://', requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=64, max_retries=0))
+_BG = ThreadPoolExecutor(8)          # fire-and-forget work (message deletes, instant callback answers)
+
 def _call(method, data=None, files=None, timeout=20):
     try:
         d = {k: v for k, v in (data or {}).items() if v is not None}
-        r = requests.post(f"{API_URL}/{method}", data=d, files=files, timeout=timeout).json()
+        r = _SESS.post(f"{API_URL}/{method}", data=d, files=files, timeout=timeout).json()
         ra = (r.get('parameters') or {}).get('retry_after') if not r.get('ok') else None
         if ra and int(ra) <= 5:                      # Telegram flood control: wait, then retry once
             time.sleep(int(ra) + 0.5)
             if files:                                # file handles can't be re-read safely
                 return r
-            r = requests.post(f"{API_URL}/{method}", data=d, files=files, timeout=timeout).json()
+            r = _SESS.post(f"{API_URL}/{method}", data=d, files=files, timeout=timeout).json()
         return r
     except Exception:
         return {}
 
 def _desc(r): return str(r.get('description', '')).lower()
 
+_ANS, _ans_lock = {}, threading.Lock()      # callback ids already answered (Telegram accepts one answer each)
+
 def answer_callback(cb_id, text=None, alert=False):
+    """Answer a button press. Only the first answer per press is sent; later ones are ignored for free."""
     if not cb_id: return
+    with _ans_lock:
+        if cb_id in _ANS: return
+        _ANS[cb_id] = time.time()
+        if len(_ANS) > 4000:
+            cut = time.time() - 120
+            for k in [k for k, t in _ANS.items() if t < cut]: _ANS.pop(k, None)
     _call('answerCallbackQuery', {'callback_query_id': cb_id, 'text': text,
                                   'show_alert': 'true' if alert else None}, timeout=10)
 
@@ -256,7 +272,9 @@ def send_document(chat_id, filename, content, caption=''):
                  files={'document': (filename, content)}, timeout=60)
 
 def _del(chat_id, message_id):
-    _call('deleteMessage', {'chat_id': chat_id, 'message_id': message_id}, timeout=10)
+    """Delete in the background: nobody should wait for a clean-up."""
+    try: _BG.submit(_call, 'deleteMessage', {'chat_id': chat_id, 'message_id': message_id}, None, 10)
+    except RuntimeError: pass
 
 # ── auto-cleaning of messages that are no longer important ──
 _TRASH, _PANEL, _CB, _LAST = {}, {}, {}, {}
@@ -309,6 +327,8 @@ def safe_edit(cb, text, markup=None):
 @_ctx.contextmanager
 def db():
     con = sqlite3.connect(DB_PATH, timeout=15); con.row_factory = sqlite3.Row
+    try: con.execute("PRAGMA synchronous=NORMAL")      # safe with WAL, far fewer disk syncs per write
+    except Exception: pass
     try:
         yield con; con.commit()
     except Exception:
@@ -317,6 +337,9 @@ def db():
         con.close()
 
 def init_db():
+    try:                                   # WAL: readers never wait for a writer (the API + the bot share this file)
+        _c = sqlite3.connect(DB_PATH, timeout=15); _c.execute("PRAGMA journal_mode=WAL"); _c.close()
+    except Exception as e: print(f"{spy28}[!] WAL not enabled: {e}{reset}")
     with db() as con:
         con.executescript("""
         CREATE TABLE IF NOT EXISTS users(
@@ -361,7 +384,16 @@ def init_db():
         CREATE TABLE IF NOT EXISTS trigger_words(
             id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL UNIQUE);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS api_keys(
+            user_id INTEGER PRIMARY KEY, key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL,
+            created_at INTEGER NOT NULL, last_used INTEGER, active INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS api_usage(
+            user_id INTEGER NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0,
+            ok INTEGER NOT NULL DEFAULT 0, unknown INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, day));
         """)
+        try:        # every check is tagged with where it came from, so bot checks and API checks stay apart
+            con.execute("ALTER TABLE check_log ADD COLUMN src TEXT NOT NULL DEFAULT 'bot'")
+        except Exception: pass
         if not con.execute("SELECT 1 FROM settings WHERE key='words_seeded'").fetchone():
             for w in DEFAULT_TRIGGER_WORDS:        # seeded once, so words you delete never come back
                 con.execute("INSERT OR IGNORE INTO trigger_words(word) VALUES(?)", (w,))
@@ -477,8 +509,28 @@ def log(text):
     if LOG_CHANNEL: _LOGQ.put(('m', text))
 def log_photo(file_id, caption):
     if LOG_CHANNEL: _LOGQ.put(('p', file_id, caption))
-def log_doc(name, content, caption=''):
-    if LOG_CHANNEL: _LOGQ.put(('d', name, content, caption))
+def log_doc(name, content, caption='', pin=False):
+    if LOG_CHANNEL: _LOGQ.put(('d', name, content, caption, pin))
+
+_RESTORE = {'failed': False}      # True while a start-up restore failed: new backups are then NOT pinned over the good one
+
+def _pin_backup(new_id):
+    """Pin the newest backup and unpin the previous one. Old backups are never deleted, only unpinned."""
+    if not new_id: return
+    old = set()
+    saved = setting_get('pinned_backup_id')
+    if saved.isdigit(): old.add(int(saved))
+    pm = (_call('getChat', {'chat_id': LOG_CHANNEL}, timeout=15).get('result') or {}).get('pinned_message') or {}
+    if pm.get('message_id') and 'backup' in str((pm.get('document') or {}).get('file_name', '')).lower():
+        old.add(pm['message_id'])                      # e.g. the one you pinned by hand
+    old.discard(new_id)
+    r = _call('pinChatMessage', {'chat_id': LOG_CHANNEL, 'message_id': new_id, 'disable_notification': 'true'}, timeout=15)
+    if not r.get('ok'):
+        print(f"{spy28}[!] could not pin the backup: {r.get('description')} (give the bot the 'Pin messages' right){reset}")
+        return
+    for mid in old:
+        _call('unpinChatMessage', {'chat_id': LOG_CHANNEL, 'message_id': mid}, timeout=15)
+    setting_set('pinned_backup_id', new_id)
 
 def _log_worker():
     while True:
@@ -492,7 +544,10 @@ def _log_worker():
                     r = _call('sendPhoto', {'chat_id': LOG_CHANNEL, 'photo': item[1], 'caption': item[2], 'parse_mode': 'HTML'})
                 else:
                     r = send_document(LOG_CHANNEL, item[1], item[2], item[3])
-                if r.get('ok'): break
+                if r.get('ok'):
+                    if item[0] == 'd' and len(item) > 4 and item[4]:        # a backup: make it the pinned one
+                        _pin_backup((r.get('result') or {}).get('message_id'))
+                    break
                 ra = (r.get('parameters') or {}).get('retry_after')
                 if ra: time.sleep(min(int(ra), 30)); continue
                 if r.get('description'): print(f"{spy28}[!] log channel: {r.get('description')}{reset}")
@@ -510,9 +565,12 @@ def backup_now(reason='backup', chat_id=None):
         os.remove(tmp)
         stamp = _dt.datetime.now(_IST).strftime('%Y%m%d_%H%M')
         name = f'checker_backup_{stamp}.sqlite3'
+        with db() as con: users_n = con.execute("SELECT COUNT(*) n FROM users").fetchone()['n']
+        pin = users_n > 0 and not _RESTORE['failed']      # never pin an empty database / one that could not be restored
         cap = (f"💾 <b>{sc('Database backup')}</b> ‣ {esc(reason)}\n"
-               f"{P('calendar')} {_fmt(_now())}\n{P('box')} {len(data) // 1024} KB")
-        log_doc(name, data, cap)
+               f"{P('calendar')} {_fmt(_now())}\n{P('box')} {len(data) // 1024} KB · {P('group')} {users_n}"
+               + ("" if pin else f"\n⚠️ {sc('Not pinned: the database is empty or the start-up restore failed.')}"))
+        log_doc(name, data, cap, pin=pin)
         if chat_id: send_document(chat_id, name, data, cap)
         return True
     except Exception as e:
@@ -555,6 +613,7 @@ def restore_from_bytes(data):
         finally:
             src.close()
         init_db()          # adds any table an older backup does not have
+        _RESTORE['failed'] = False
         return True, ''
     except Exception as e:
         return False, str(e)
@@ -562,20 +621,65 @@ def restore_from_bytes(data):
         try: os.remove(tmp)
         except Exception: pass
 
+def _local_freshness():
+    """Newest activity stored in the local database (0 = empty / brand new)."""
+    with db() as con:
+        return max((con.execute(q).fetchone()[0] or 0) for q in (
+            "SELECT MAX(last_seen) FROM users", "SELECT MAX(ts) FROM check_log", "SELECT MAX(created_at) FROM payments"))
+
+def restore_from_pinned():
+    """At start-up: load the newest backup = the file pinned in the log channel. It never replaces local data
+    that is newer than the backup (so a VPS with a persistent disk keeps its fresher database). -> status text"""
+    if not LOG_CHANNEL or os.getenv('AUTO_RESTORE', '1') != '1': return 'off'
+    def fail(why):
+        _RESTORE['failed'] = True
+        print(f"{spy28}[!] auto-restore: {why}{reset}")
+        if OWNER_ID: send_message(OWNER_ID, f"{E('warn')} <b>{sc('Auto-restore failed')}</b>\n{esc(why)}\n"
+                                            f"{sc('New backups will not be pinned until a restore works. Use /restore to load a file by hand.')}")
+        return 'failed'
+    r = {}
+    for _t in range(3):
+        r = _call('getChat', {'chat_id': LOG_CHANNEL}, timeout=15)
+        if r.get('ok'): break
+        time.sleep(2)
+    if not r.get('ok'): return fail(f"could not read the log channel ({r.get('description', 'no answer')}). Is the bot an admin there?")
+    pm = (r.get('result') or {}).get('pinned_message')
+    if not pm: print(f"{spy28}auto-restore: nothing is pinned in the log channel yet{reset}"); return 'nothing pinned'
+    doc = pm.get('document') or {}
+    if not str(doc.get('file_name', '')).lower().endswith('.sqlite3'):
+        return fail("the pinned message in the log channel is not a .sqlite3 backup file.")
+    if _local_freshness() >= int(pm.get('date') or 0) > 0:
+        setting_set('pinned_backup_id', pm['message_id'])
+        print(f"{spy28}auto-restore: local data is newer than the pinned backup, keeping it{reset}"); return 'local newer'
+    data = None
+    for _t in range(3):
+        data = _download_file(doc['file_id'])
+        if data: break
+        time.sleep(2)
+    if not data: return fail("could not download the pinned backup file.")
+    ok, err = restore_from_bytes(data)
+    if not ok: return fail(f"the pinned backup could not be loaded: {err}")
+    setting_set('pinned_backup_id', pm['message_id'])
+    with db() as con: n = con.execute("SELECT COUNT(*) n FROM users").fetchone()['n']
+    print(f"{spy28}auto-restore: loaded {doc.get('file_name')} ({n} users){reset}")
+    if OWNER_ID: send_message(OWNER_ID, "\n".join([bq(f"{E('ok')} {sc('Backup restored on start')}"), "",
+        row('box', 'File', esc(doc.get('file_name', ''))), row('calendar', 'Made', _fmt(pm.get('date'))), row('group', 'Users', n)]))
+    return 'restored'
+
 # ─────────────────────────── check log + admin report ──────────────────────
-def log_check(uid, email, result):
+def log_check(uid, email, result, src='bot'):
     try:
         with db() as con:
-            con.execute("INSERT INTO check_log(user_id,email,result,ts) VALUES(?,?,?,?)", (uid, email, result, _now()))
+            con.execute("INSERT INTO check_log(user_id,email,result,ts,src) VALUES(?,?,?,?,?)", (uid, email, result, _now(), src))
     except Exception as e:
         print(f"{spy28}[!] check log: {e}{reset}")
 
-def _check_counts(since=None):
+def _check_counts(since=None, src='bot'):
     with db() as con:
         if since is None:
-            rs = con.execute("SELECT result, COUNT(*) n FROM check_log GROUP BY result").fetchall()
+            rs = con.execute("SELECT result, COUNT(*) n FROM check_log WHERE src=? GROUP BY result", (src,)).fetchall()
         else:
-            rs = con.execute("SELECT result, COUNT(*) n FROM check_log WHERE ts>=? GROUP BY result", (since,)).fetchall()
+            rs = con.execute("SELECT result, COUNT(*) n FROM check_log WHERE src=? AND ts>=? GROUP BY result", (src, since)).fetchall()
     d = {r['result']: r['n'] for r in rs}
     t, f, u = d.get('taken', 0), d.get('not_taken', 0), d.get('unknown', 0)
     return t + f + u, t, f, u
@@ -589,6 +693,10 @@ def check_report_text():
                   row('mail', 'Checks Done', tot),
                   f"{E('err')} {sc('Taken')} ➛ <b>{t}</b>  ·  {E('ok')} {sc('Free')} ➛ <b>{f}</b>  ·  ❔ {sc('Unknown')} ➛ <b>{u}</b>",
                   ""]
+    lines += [SEP, f"{E('link')} <b>{sc('API checks (counted separately)')}</b>"]
+    for name, since in (('Last 1 hour', now - 3600), ('Today', day0), ('All time', None)):
+        tot, t, f, u = _check_counts(since, 'api')
+        lines.append(f"{sc(name)} ➛ <b>{tot}</b> · {sc('taken')} {t} · {sc('free')} {f} · {sc('unknown')} {u}")
     with db() as con:
         rs = con.execute("SELECT email, MAX(ts) AS lt FROM check_log WHERE result='not_taken' AND ts>=? "
                          "GROUP BY email ORDER BY lt DESC LIMIT 10", (now - 3600,)).fetchall()
@@ -619,17 +727,19 @@ def register(frm, ref=None):
     if not uid: return
     name = ((frm.get('first_name') or '') + ' ' + (frm.get('last_name') or '')).strip()
     un = frm.get('username') or ''
-    new = False
+    new = False; total = 0
     with db() as con:
-        if con.execute("SELECT 1 FROM users WHERE user_id=?", (uid,)).fetchone():
-            con.execute("UPDATE users SET username=?, name=?, last_seen=? WHERE user_id=?", (un, name, _now(), uid))
+        r = con.execute("SELECT username, name, last_seen FROM users WHERE user_id=?", (uid,)).fetchone()
+        if r:        # write only when something changed or the last write is over a minute old (saves a disk sync per tap)
+            if r['username'] != un or r['name'] != name or _now() - int(r['last_seen'] or 0) > 60:
+                con.execute("UPDATE users SET username=?, name=?, last_seen=? WHERE user_id=?", (un, name, _now(), uid))
         else:
             # remember who referred this brand-new user; the referrer is paid later, by credit_referral(),
             # once the new user has joined every required chat
             rb = ref if (ref and ref != uid and con.execute("SELECT 1 FROM users WHERE user_id=?", (ref,)).fetchone()) else None
             con.execute("INSERT INTO users(user_id,username,name,joined_at,last_seen,referred_by) VALUES(?,?,?,?,?,?)",
                         (uid, un, name, _now(), _now(), rb)); new = True
-        total = con.execute("SELECT COUNT(*) n FROM users").fetchone()['n']
+            total = con.execute("SELECT COUNT(*) n FROM users").fetchone()['n']
     if new:
         log(f"{P('title')} <b>{sc('New user')}</b> #{total}\n{_utag(uid, name, un)}\n"
             f"{P('calendar')} {_fmt(_now())}")
@@ -677,7 +787,7 @@ def home_kb(uid):
     rows = [
         [btn('Single Mode', 'mail', callback_data='mode_single'), btn('Bulk Mode', 'box', callback_data='mode_bulk')],
         [btn('My Premium', 'star', callback_data='mypremium'), btn('My Statistics', 'stats', callback_data='mystats')],
-        [btn('Buy Premium', 'pay', style='primary', callback_data='buy')],
+        [btn('Buy Premium', 'pay', style='primary', callback_data='buy'), btn('API Access', 'link', callback_data='api')],
         [btn('Redeem', 'bolt', callback_data='redeem'), btn('Free Checks', 'party', callback_data='free')],
     ]
     if CHANNEL_URL: rows.append([btn('Updates', 'channel', url=CHANNEL_URL)])
@@ -1035,11 +1145,14 @@ def _admin_stats_text():
         joined = con.execute("SELECT COUNT(*) n FROM users WHERE joined_at>=?", (day0,)).fetchone()['n']
         checks = con.execute("SELECT COALESCE(SUM(count),0) n FROM usage_daily WHERE day=?", (_today(),)).fetchone()['n']
         rev = con.execute("SELECT COALESCE(SUM(amount),0) n FROM payments WHERE status='approved'").fetchone()['n']
+        keys = con.execute("SELECT COUNT(*) n FROM api_keys WHERE active=1").fetchone()['n']
+        api_today = con.execute("SELECT COALESCE(SUM(ok+unknown),0) n FROM api_usage WHERE day=?", (_today(),)).fetchone()['n']
     return "\n".join([
         bq(f"{E('stats')} {sc('Admin statistics')}"), "",
         row('group', 'Total Users', total), row('bolt', 'Active 7 Days', active),
         row('star', 'Premium Users', prem), row('ban', 'Banned Users', banned),
         row('title', 'Joined Today', joined), row('mail', 'Checks Today', checks),
+        row('link', 'API Keys', keys), row('link', 'API Checks Today', api_today),
         row('money', 'Revenue', f"₹{rev}"), row('pay', 'Pending Payments', pending_payments())])
 
 def _restore_prompt():
@@ -1332,7 +1445,12 @@ def task_detail(uid, tid):
 
 # ── force-subscribe, referral payout, join tasks ──
 _WARNED = {}      # chat -> time of the last warning sent to the owner
-_FS_POOL = ThreadPoolExecutor(8)
+_FS_POOL = ThreadPoolExecutor(24)
+# Membership cache. People who have NOT joined are never cached (they are re-checked live every time), and
+# Telegram's chat_member events remove a user from the cache the instant they leave or get banned.
+# FS_CACHE_TTL is only the safety net for an event that never arrives; set it to 0 for a live check on every tap.
+FS_CACHE_TTL = _env_int('FS_CACHE_TTL', 30)
+_FSC = {}         # (user id, chat) -> ('joined' | 'banned', time)
 
 def _kind_emoji(kind): return 'channel' if kind == 'channel' else 'group'
 def _join_url(handle): return "https://t.me/" + handle.lstrip('@')
@@ -1346,20 +1464,40 @@ def _warn_owner(handle, why):
             f"{E('lock')} {sc('Users are BLOCKED until this is fixed, because their membership cannot be verified.')}",
             sc('Make the bot an admin in that chat and check the username. Send /fscheck to test.')]))
 
+def _joined_status(st, res=None):
+    return st in ('creator', 'administrator', 'member') or (st == 'restricted' and bool((res or {}).get('is_member')))
+
+def _on_chat_member(cm):
+    """Telegram tells us the moment someone joins, leaves or is banned in a required chat (needs the bot to be
+    admin there). Keeps the cache exact so a user who leaves is locked out on their very next tap."""
+    un = ('@' + (cm.get('chat') or {}).get('username', '')).lower()
+    if un not in {c['handle'].lower() for c in FORCE_SUB}: return
+    new = cm.get('new_chat_member') or {}; uid = (new.get('user') or {}).get('id'); st = new.get('status')
+    if not uid: return
+    if _joined_status(st, new): _FSC[(uid, un)] = ('joined', time.time())
+    elif st == 'kicked':        _FSC[(uid, un)] = ('banned', time.time())
+    else:                       _FSC.pop((uid, un), None)          # left: the next check goes live and says 'left'
+
 def chat_status(uid, handle, fresh=False):
-    """Live check, never cached. 'joined' | 'banned' | 'left', or None when Telegram cannot tell
-    (bot is not an admin there, wrong username, network down)."""
+    """'joined' | 'banned' | 'left', or None when Telegram cannot tell (bot is not an admin there, wrong
+    username, network down). Uses the short event-synced cache unless fresh=True."""
+    key = (uid, handle.lower()); hit = _FSC.get(key)
+    if hit and not fresh and FS_CACHE_TTL and time.time() - hit[1] < FS_CACHE_TTL: return hit[0]
     r = {}
     for _try in range(2):                   # one retry for a network blip
         r = _call('getChatMember', {'chat_id': handle, 'user_id': uid}, timeout=10)
         if r.get('ok') or r.get('description'): break
     if not r.get('ok'):
+        _FSC.pop(key, None)
         if r.get('description'): _warn_owner(handle, r['description'])
         return None
     res = r.get('result') or {}; st = res.get('status')
-    if st in ('creator', 'administrator', 'member') or (st == 'restricted' and bool(res.get('is_member'))): return 'joined'
-    if st == 'kicked': return 'banned'
-    return 'left'
+    out = 'joined' if _joined_status(st, res) else ('banned' if st == 'kicked' else 'left')
+    if out == 'left': _FSC.pop(key, None)                    # not joined: never cached
+    else:
+        if len(_FSC) > 30000: _FSC.clear()
+        _FSC[key] = (out, time.time())
+    return out
 
 def is_member(uid, handle, fresh=False):
     """True / False, or None when Telegram cannot tell."""
@@ -1395,6 +1533,7 @@ def _ban_review(cb, unban):
         res = _call('unbanChatMember', {'chat_id': handle, 'user_id': uid, 'only_if_is_banned': 'true'}, timeout=15)
         if not res.get('ok'):
             return answer_callback(cb['id'], ('Telegram refused: ' + str(res.get('description', 'no answer')))[:180], True)
+        _FSC.pop((uid, handle.lower()), None)          # drop the cached 'banned' so the next tap re-checks live
         status, verdict = 'unbanned', f"{E('ok')} <b>{sc('Unbanned')}</b>"
     else:
         status, verdict = 'ignored', f"{E('err')} <b>{sc('Ignored')}</b>"
@@ -1414,7 +1553,7 @@ def fs_state(uid, fresh=False):
                    These BLOCK the user as well: nobody gets in without being verified.
     Admins skip the check. Nothing is cached, so someone who leaves is locked out on their very next tap."""
     if is_admin(uid): return [], [], []
-    sts = list(_FS_POOL.map(lambda c: chat_status(uid, c['handle']), FORCE_SUB))
+    sts = list(_FS_POOL.map(lambda c: chat_status(uid, c['handle'], fresh), FORCE_SUB))
     miss = [c for c, s in zip(FORCE_SUB, sts) if s == 'left']
     unk = [c for c, s in zip(FORCE_SUB, sts) if s is None]
     banned = [c for c, s in zip(FORCE_SUB, sts) if s == 'banned']
@@ -1861,7 +2000,7 @@ def _handle_callback(cb):
         _review(cb, data.startswith('payok:')); return True
     if data.startswith(('tkok:', 'tkno:')):
         _review_task(cb, data.startswith('tkok:')); return True
-    answer_callback(cb['id'])
+    if not data.startswith(('paid:', 'tsub:')): answer_callback(cb['id'])      # those two may show an alert, so they answer themselves
     if data not in ('abc_go', 'abc_no'): STATE.pop(uid, None)      # leaving a screen cancels any open input step
     if data == 'buy':
         STATE.pop(uid, None); sweep(chat, keep=mid); safe_edit(cb, plans_text(), plans_kb())
@@ -1886,17 +2025,36 @@ def _handle_callback(cb):
     elif data.startswith('paid:') and data[5:] in PLANS:
         if pending_payments(uid) >= MAX_PENDING:
             answer_callback(cb['id'], 'You already have pending payments. Please wait for approval.', True); return True
+        answer_callback(cb['id'])
         STATE[uid] = {'k': 'shot', 'plan': data[5:]}
         remember(chat, send_message(chat, f"{E('camera')} {sc('Send your payment screenshot now as a photo.')}\n{sc('Send /cancel to stop.')}"))
     elif data == 'mypremium':
         t, has = _my_premium_text(uid)
         safe_edit(cb, t, back_kb([btn('Extend Premium' if has else 'Buy Premium', 'pay', style='primary', callback_data='buy')]))
+    elif data == 'api':
+        t, k = api_screen(uid); safe_edit(cb, t, k)
+    elif data == 'apik_new':
+        if not api_allowed(uid) or api_key_info(uid): t, k = api_screen(uid); safe_edit(cb, t, k)
+        else: safe_edit(cb, api_new_key_text(api_key_create(uid)), back_kb([btn('API Access', 'link', callback_data='api')]))
+    elif data == 'apik_help':
+        safe_edit(cb, api_help_text(), back_kb([btn('API Access', 'link', callback_data='api')]))
+    elif data.startswith('apik_c:'):
+        act = data[7:]
+        txt = 'Make a new key? The old key stops working right away.' if act == 'regen' else 'Revoke your key? Scripts using it will stop working.'
+        safe_edit(cb, f"{E('warn')} <b>{sc(txt)}</b>", kb([btn('Yes', 'ok', style='danger', callback_data='apik_go:' + act),
+                                                         btn('Cancel', 'err', callback_data='api')]))
+    elif data.startswith('apik_go:'):
+        if data[8:] == 'regen' and api_allowed(uid):
+            safe_edit(cb, api_new_key_text(api_key_create(uid)), back_kb([btn('API Access', 'link', callback_data='api')]))
+        else:
+            api_key_revoke(uid); t, k = api_screen(uid); safe_edit(cb, t, k)
     elif data == 'mystats':
         key, exp = plan_info(uid); r = get_user(uid)
         safe_edit(cb, "\n".join([bq(f"{E('stats')} {sc('Your statistics')}"), "",
             row('box', 'Total Checked', total_checks(uid)), row('mail', 'Today', _lim_txt(uid)),
             row('star', 'Plan', sc(PLANS[key]['name']) if key else sc('Free')),
-            row('calendar', 'Joined', _dshort(r['joined_at']) if r else '-')]), back_kb())
+            row('calendar', 'Joined', _dshort(r['joined_at']) if r else '-')]
+            + ([row('link', 'API Checks', api_stats(uid)['total']['checked'])] if api_key_info(uid) else [])), back_kb())
     elif data == 'admin':   safe_edit(cb, admin_text(), admin_kb())
     elif data == 'astats':  safe_edit(cb, _admin_stats_text(), admin_kb())
     elif data == 'ausers':
@@ -1949,6 +2107,7 @@ def _handle_callback(cb):
         with db() as con: ok_t = con.execute("SELECT 1 FROM tasks WHERE id=? AND active=1", (tid,)).fetchone()
         if not ok_t:
             answer_callback(cb['id'], 'Task is no longer available.', True); return True
+        answer_callback(cb['id'])
         STATE[uid] = {'k': 'tshot', 'task': tid}
         remember(chat, send_message(chat, f"{E('camera')} {sc('Send your proof screenshot now as a photo.')}\n{sc('Send /cancel to stop.')}"))
     elif data == 'atoken':
@@ -2159,6 +2318,11 @@ def _handle_message(m):
             notice(chat, f"{E('err')} {sc('Cancelled.')}", ttl=5)
             if st['k'] == 'shot': send_welcome(chat)
         return True
+    if cmd == '/api':
+        tidy(chat, mid); STATE.pop(uid, None); sweep(chat)
+        old = _PANEL.pop(chat, None)
+        if old: _del(chat, old)
+        t, k = api_screen(uid); _PANEL[chat] = send_message(chat, t, reply_markup=k); return True
     if cmd in ('/premium', '/buy', '/plan') and not (is_admin(uid) and len(text.split()) > 1):
         tidy(chat, mid); STATE.pop(uid, None); sweep(chat)
         old = _PANEL.pop(chat, None)
@@ -2202,8 +2366,8 @@ def _core_message(m):
 def _poll(offset=None):
     """getUpdates that reports API errors instead of silently returning nothing."""
     try:
-        r = requests.get(f"{API_URL}/getUpdates", params={'timeout': 25, 'offset': offset,
-                         'allowed_updates': json.dumps(['message', 'callback_query'])}, timeout=35).json()
+        r = _SESS.get(f"{API_URL}/getUpdates", params={'timeout': 25, 'offset': offset,
+                      'allowed_updates': json.dumps(['message', 'callback_query', 'chat_member'])}, timeout=35).json()
     except Exception as e:
         print(f"{spy28}[!] network: {e}{reset}"); time.sleep(2); return []
     if not r.get('ok'):
@@ -2213,36 +2377,281 @@ def _poll(offset=None):
         time.sleep(3); return []
     return r.get('result', [])
 
-def get_updates(offset=None):
-    keep = []
-    for u in _poll(offset):
-        try:
-            if 'callback_query' in u: consumed = _handle_callback(u['callback_query'])
-            elif 'message' in u:      consumed = _handle_message(u['message'])
-            else:                     consumed = True
-        except Exception as e:
-            print(f"{spy28}[!] ui error: {e}{reset}"); consumed = True
-            if 'callback_query' in u: answer_callback(u['callback_query'].get('id'), 'Something went wrong, please try again.', True)
-        keep.append({'update_id': u.get('update_id')} if consumed else u)
-    return keep
+# Updates are handled in parallel, but one user's updates always run in order (same lane).
+# A slow action (a payment photo, a broadcast, a bulk check) therefore never delays anybody else.
+LANES = max(2, _env_int('LANES', 16))
+_LANE_POOLS = [ThreadPoolExecutor(1) for _ in range(LANES)]
+_ANS_POOL = ThreadPoolExecutor(6)          # answers button presses at once, before the real work starts
+# buttons whose handler may show a pop-up alert answer for themselves; every other button is answered instantly
+_NO_PREANSWER = ('fs_check', 'jv:', 'bnu:', 'bni:', 'payok:', 'payno:', 'tkok:', 'tkno:', 'paid:', 'tsub:')
+
+def _update_key(u):
+    for k in ('callback_query', 'message'):
+        if k in u: return (u[k].get('from') or {}).get('id') or (u[k].get('chat') or {}).get('id') or 0
+    cm = u.get('chat_member')
+    return (((cm or {}).get('new_chat_member') or {}).get('user') or {}).get('id') or 0
+
+def _process_update(u):
+    cb = u.get('callback_query')
+    try:
+        if cb:
+            if not _handle_callback(cb): _core_callback(cb)
+        elif 'message' in u:
+            m = u['message']
+            if not _handle_message(m): _core_message(m)
+        elif 'chat_member' in u:
+            _on_chat_member(u['chat_member'])
+    except Exception as e:
+        print(f"{spy28}[!] update error: {e}{reset}")
+        if cb: answer_callback(cb.get('id'), 'Something went wrong, please try again.', True)
+
+def dispatch(u):
+    """Hand one update to the worker for its user. Returns immediately."""
+    cb = u.get('callback_query')
+    if cb and cb.get('id') and not (cb.get('data') or '').startswith(_NO_PREANSWER):
+        _ANS_POOL.submit(answer_callback, cb['id'])        # stops the button's loading spinner right now
+    _LANE_POOLS[_update_key(u) % LANES].submit(_process_update, u)
 
 def run_bot():
     offset = None
     while True:
-        for u in get_updates(offset):
+        for u in _poll(offset):
             offset = u['update_id'] + 1
-            try:
-                if 'callback_query' in u:   _core_callback(u['callback_query'])
-                elif 'message' in u:        _core_message(u['message'])
-            except Exception as e:
-                print(f"{spy28}[!] core error: {e}{reset}")
+            dispatch(u)
+
+# ─────────────────────────── Render: health port + keep-alive ──────────────
+# ─────────────────────────── public API (Premium Unlimited) ────────────────
+# A Premium Unlimited user makes a personal key in the bot and sends mail checks from their own script.
+# API checks are counted in their own tables (api_usage / check_log.src='api') and never touch the daily
+# limit or the bonus balance. Keys are stored only as SHA-256 hashes; the full key is shown once.
+import math
+import hashlib as _hashlib
+from urllib.parse import parse_qs as _parse_qs
+
+def _envf(name, default):
+    try: return float(os.getenv(name, '').strip() or default)
+    except ValueError: return float(default)
+
+API_RATE = _envf('API_RATE', 5)                          # emails per second, per key (0 = no limit)
+API_BATCH_MAX = max(1, _env_int('API_BATCH_MAX', 50))    # emails per request
+API_BURST = max(_env_int('API_BURST', 25), API_BATCH_MAX)
+API_WORKERS = max(1, _env_int('API_WORKERS', 8))         # checks running at once, all keys together
+PUBLIC_URL = (os.getenv('PUBLIC_URL') or os.getenv('RENDER_EXTERNAL_URL') or '').strip().rstrip('/')
+_API_POOL = ThreadPoolExecutor(API_WORKERS)
+_API_SEM = threading.BoundedSemaphore(max(1, _env_int('API_MAX_INFLIGHT', 24)))
+_API_BUCKETS, _api_bl = {}, threading.Lock()
+_API_MAP = {'taken': 'taken', 'not_taken': 'available', 'unknown': 'unknown'}
+
+def api_allowed(uid):
+    """Premium Unlimited (and admins). Checked on every request, so an expired plan stops working at once."""
+    return user_limit(uid) is None
+
+def _khash(key): return _hashlib.sha256(key.encode()).hexdigest()
+
+def api_key_info(uid):
+    with db() as con: return con.execute("SELECT * FROM api_keys WHERE user_id=? AND active=1", (uid,)).fetchone()
+
+def api_key_create(uid):
+    """New key (replaces any old one). Returns the full key: this is the only time it can be shown."""
+    key = 'ek_' + _secrets.token_hex(20)
+    with db() as con:
+        con.execute("INSERT OR REPLACE INTO api_keys(user_id,key_hash,prefix,created_at,last_used,active) VALUES(?,?,?,?,NULL,1)",
+                    (uid, _khash(key), key[:11], _now()))
+    return key
+
+def api_key_revoke(uid):
+    with db() as con: return con.execute("UPDATE api_keys SET active=0 WHERE user_id=?", (uid,)).rowcount
+
+def api_auth(key):
+    """-> (user_id, None) or (None, (http_status, error_code, message))"""
+    key = (key or '').strip()
+    bad = (401, 'invalid_api_key', 'Missing or invalid API key. Send it in the X-API-Key header.')
+    if not key.startswith('ek_') or len(key) > 80: return None, bad
+    with db() as con: r = con.execute("SELECT user_id FROM api_keys WHERE key_hash=? AND active=1", (_khash(key),)).fetchone()
+    if not r: return None, bad
+    uid = r['user_id']
+    if is_banned(uid) and not is_admin(uid): return None, (403, 'account_disabled', 'This account has been disabled.')
+    if not api_allowed(uid): return None, (403, 'premium_required', 'API access needs an active Premium Unlimited plan.')
+    return uid, None
+
+def _api_take(uid, n):
+    """Token bucket per key. -> 0 when allowed, otherwise the seconds to wait."""
+    if API_RATE <= 0 or n <= 0: return 0
+    now = time.time()
+    with _api_bl:
+        tok, ts = _API_BUCKETS.get(uid, (float(API_BURST), now))
+        tok = min(float(API_BURST), tok + (now - ts) * API_RATE)
+        if tok >= n:
+            _API_BUCKETS[uid] = (tok - n, now); return 0
+        _API_BUCKETS[uid] = (tok, now)
+        return (n - tok) / API_RATE
+
+def _api_norm(e):
+    e = str(e or '').strip().lower()
+    return e + '@' + SUPPORTED_DOMAINS[0] if e and '@' not in e else e      # a bare name means @hi2.in, like the bot
+
+def api_stats(uid):
+    with db() as con:
+        t = con.execute("SELECT COALESCE(SUM(requests),0) r, COALESCE(SUM(ok),0) o, COALESCE(SUM(unknown),0) u "
+                        "FROM api_usage WHERE user_id=?", (uid,)).fetchone()
+        d = con.execute("SELECT requests r, ok o, unknown u FROM api_usage WHERE user_id=? AND day=?", (uid, _today())).fetchone()
+    return {'today': {'requests': d['r'] if d else 0, 'checked': d['o'] if d else 0, 'unknown': d['u'] if d else 0},
+            'total': {'requests': t['r'], 'checked': t['o'], 'unknown': t['u']}}
+
+def api_run(uid, raw):
+    """Check a list of addresses for an authenticated user. -> (http_status, json_body)"""
+    items, seen = [], set()
+    for e in raw:
+        e = _api_norm(e)
+        if e and e not in seen: seen.add(e); items.append(e)
+    if not items:
+        return 400, {'ok': False, 'error': 'no_email', 'message': "Send 'email' or 'emails'."}
+    if len(items) > API_BATCH_MAX:
+        return 400, {'ok': False, 'error': 'too_many', 'message': f'At most {API_BATCH_MAX} emails per request.'}
+    valid = [e for e in items if engine.valid_email(e)]
+    wait = _api_take(uid, len(valid))
+    if wait:
+        return 429, {'ok': False, 'error': 'rate_limited', 'retry_after': max(1, math.ceil(wait)),
+                     'message': f'Slow down: about {API_RATE:g} emails per second are allowed.'}
+    futs = {e: _API_POOL.submit(check_hi2_email, e) for e in valid}
+    res = {}
+    for e, f in futs.items():
+        try: res[e] = f.result(timeout=100)
+        except Exception: res[e] = 'unknown'
+    results = [{'email': e, 'status': _API_MAP.get(res[e], 'unknown') if e in res else 'invalid'} for e in items]
+    summary = {k: sum(1 for r in results if r['status'] == k) for k in ('taken', 'available', 'unknown', 'invalid')}
+    answered = summary['taken'] + summary['available']
+    try:                                    # one transaction: the log rows, the API counters and the key's last-used time
+        with db() as con:
+            con.executemany("INSERT INTO check_log(user_id,email,result,ts,src) VALUES(?,?,?,?,'api')",
+                            [(uid, e, res[e], _now()) for e in valid])
+            con.execute("INSERT INTO api_usage(user_id,day,requests,ok,unknown) VALUES(?,?,1,?,?) "
+                        "ON CONFLICT(user_id,day) DO UPDATE SET requests=requests+1, ok=ok+excluded.ok, unknown=unknown+excluded.unknown",
+                        (uid, _today(), answered, summary['unknown']))
+            con.execute("UPDATE api_keys SET last_used=? WHERE user_id=?", (_now(), uid))
+    except Exception as e:
+        print(f"{spy28}[!] api log: {e}{reset}")
+    body = {'ok': True, 'count': len(results), 'results': results, 'summary': summary}
+    if len(results) == 1: body.update(email=results[0]['email'], status=results[0]['status'])
+    return 200, body
+
+def api_me(uid):
+    k = api_key_info(uid); st = api_stats(uid); key, exp = plan_info(uid)
+    return {'ok': True, 'plan': PLANS[key]['name'] if key else ('Admin' if is_admin(uid) else 'Free'),
+            'plan_expires': _fmt(exp) if key else None, 'key_prefix': k['prefix'] if k else None, 'usage': st,
+            'limits': {'emails_per_second': API_RATE, 'max_emails_per_request': API_BATCH_MAX}}
+
+# ── the bot screens for the API ──
+def _api_snippets(key='YOUR_KEY'):
+    base = PUBLIC_URL or 'https://YOUR-BOT-URL'
+    return ("<pre>curl -X POST " + esc(base) + "/api/v1/check \\\n"
+            f"  -H \"X-API-Key: {esc(key)}\" \\\n"
+            "  -H \"Content-Type: application/json\" \\\n"
+            "  -d '{\"emails\": [\"john@hi2.in\", \"jane\"]}'</pre>")
+
+def api_screen(uid):
+    """-> (text, keyboard)"""
+    if not api_allowed(uid):
+        return "\n".join([bq(f"{E('link')} {sc('API access')}"), "",
+            row('lock', 'Needs', sc('Premium Unlimited')), SEP,
+            f"{E('bolt')} {sc('Check mails from your own script with a personal API key.')}",
+            f"{E('pin')} {sc('API checks are counted separately and never use your daily checks.')}"]), \
+            back_kb([btn('Buy Premium', 'pay', style='primary', callback_data='buy')])
+    k = api_key_info(uid); st = api_stats(uid)
+    lines = [bq(f"{E('link')} {sc('API access')}"), "",
+             row('link', 'Endpoint', f"<code>{esc(PUBLIC_URL or '(PUBLIC_URL is not set)')}/api/v1/check</code>")]
+    if not k:
+        lines += [SEP, f"{E('pin')} {sc('Create a key to start. It is shown once, so copy it right away.')}"]
+        return "\n".join(lines), back_kb([btn('Create API Key', 'ok', style='success', callback_data='apik_new')])
+    lines += [row('lock', 'Your Key', f"<code>{esc(k['prefix'])}…</code>"),
+              row('calendar', 'Last Used', _fmt(k['last_used']) if k['last_used'] else sc('Never')), SEP,
+              f"{E('stats')} <b>{sc('API checks (separate from the bot)')}</b>",
+              row('mail', 'Today', f"{st['today']['checked']} · {st['today']['requests']} {sc('requests')}"),
+              row('box', 'Total', f"{st['total']['checked']} · {st['total']['requests']} {sc('requests')}"),
+              row('bolt', 'Speed', f"{API_RATE:g} {sc('emails / second')} · {sc('max')} {API_BATCH_MAX} {sc('per request')}"), SEP,
+              f"{E('pin')} {sc('Unknown answers are not counted as checks.')}"]
+    return "\n".join(lines), back_kb(
+        [btn('How To Use', 'pin', callback_data='apik_help')],
+        [btn('New Key', 'lock', callback_data='apik_c:regen'), btn('Revoke', 'ban', style='danger', callback_data='apik_c:rev')])
+
+def api_new_key_text(key):
+    return "\n".join([bq(f"{E('ok')} {sc('Your API key')}"), "",
+        f"<code>{esc(key)}</code>", "",
+        f"{E('warn')} {sc('Copy it now. It is shown only once and cannot be recovered; make a new key if you lose it.')}",
+        "", _api_snippets(key)])
+
+def api_help_text():
+    base = PUBLIC_URL or 'https://YOUR-BOT-URL'
+    return "\n".join([bq(f"{E('pin')} {sc('API quick start')}"), "",
+        row('link', 'Check', f"<code>POST {esc(base)}/api/v1/check</code>"),
+        row('stats', 'Usage', f"<code>GET {esc(base)}/api/v1/me</code>"),
+        row('lock', 'Header', "<code>X-API-Key: your key</code>"), SEP, _api_snippets(),
+        "", f"{E('bolt')} {sc('Answers: taken, available, unknown, invalid.')}",
+        f"{E('pin')} {sc('A name without @ means @hi2.in. The ready-made python script is in the README.')}"])
 
 # ─────────────────────────── Render: health port + keep-alive ──────────────
 class _Health(BaseHTTPRequestHandler):
+    """Health check for Render ('/') and the public API ('/api/v1/...')."""
+    def _json(self, code, obj, extra=None):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items(): self.send_header(k, str(v))
+        self.end_headers(); self.wfile.write(body)
+
+    def _err(self, code, error, message, extra=None):
+        self._json(code, {'ok': False, 'error': error, 'message': message}, extra)
+
+    def _key(self):
+        k = self.headers.get('X-API-Key') or ''
+        a = self.headers.get('Authorization') or ''
+        if not k and a.lower().startswith('bearer '): k = a[7:]
+        return k.strip()
+
+    def _api(self, method):
+        path, _q, qs = self.path.partition('?'); path = path.rstrip('/')
+        if path == '/api/v1/health': return self._json(200, {'ok': True})
+        if path not in ('/api/v1/check', '/api/v1/me'): return self._err(404, 'not_found', 'Unknown endpoint.')
+        if path == '/api/v1/me' and method != 'GET':
+            return self._err(405, 'method_not_allowed', 'Use GET for /api/v1/me.')
+        uid, err = api_auth(self._key())
+        if err: return self._err(*err)
+        if path == '/api/v1/me': return self._json(200, api_me(uid))
+        raw = []
+        if method == 'POST':
+            try:
+                n = int(self.headers.get('Content-Length', '0'))
+                if n <= 0 or n > 65536: return self._err(400, 'bad_body', 'Send a JSON body up to 64 KB.')
+                data = json.loads(self.rfile.read(n).decode('utf-8'))
+                if not isinstance(data, dict): raise ValueError
+            except Exception:
+                return self._err(400, 'bad_json', 'The body must be a JSON object.')
+            e1, es = data.get('email'), data.get('emails')
+            if isinstance(e1, str): raw.append(e1)
+            if isinstance(es, list): raw += [x for x in es if isinstance(x, str)]
+        else:
+            q = _parse_qs(qs)
+            raw += q.get('email', [])
+            for s in q.get('emails', []): raw += [x for x in s.split(',') if x.strip()]
+        if not _API_SEM.acquire(blocking=False):
+            return self._err(503, 'busy', 'The server is busy. Retry in a moment.', {'Retry-After': 2})
+        try:
+            code, body = api_run(uid, raw)
+        finally:
+            _API_SEM.release()
+        self._json(code, body, {'Retry-After': body['retry_after']} if code == 429 else None)
+
     def do_GET(self):
+        if self.path.startswith('/api/'): return self._api('GET')
         body = b"ok"
         self.send_response(200); self.send_header("Content-Type", "text/plain")
         self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path.startswith('/api/'): return self._api('POST')
+        self._err(404, 'not_found', 'Unknown endpoint.')
+
     def do_HEAD(self):
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers()
     def log_message(self, *a): pass
@@ -2267,6 +2676,7 @@ def main():
     init_db()
     start_health_server()
     threading.Thread(target=_keepalive, daemon=True).start()
+    print(f"{spy28}start-up restore: {restore_from_pinned()}{reset}")     # pinned backup first, before anyone is served
     if LOG_CHANNEL:
         threading.Thread(target=_log_worker, daemon=True).start()
         threading.Thread(target=_backup_worker, daemon=True).start()
