@@ -20,6 +20,8 @@
 - [How it works](#-how-it-works)
 - [User journey](#-user-journey)
 - [Plans and limits](#-plans-and-limits)
+- [API for Premium Unlimited](#-api-for-premium-unlimited)
+- [Backups and auto-restore](#-backups-and-auto-restore)
 - [Bulk checking](#-bulk-checking)
 - [Payment flow](#-payment-flow)
 - [Admin panel](#-admin-panel)
@@ -45,7 +47,9 @@
 | 🚫 | **Ban-safe join** | Users banned from a required chat still get in; admins get Unban / Ignore buttons |
 | 💬 | **Group auto-reply** | Replies with the bot link when someone mentions `hi2`, `fake mail`, `telegmail` (editable words, per-group switch) |
 | 🛠 | **Admin panel** | Stats, users, premium list, broadcast, bans, tokens, tasks, backups |
-| 💾 | **Auto backups** | The database is sent to your log channel every 30 minutes and restores with `/restore` |
+| 💾 | **Auto backups** | The database goes to your log channel every 30 minutes, the newest file is pinned, and the bot restores it by itself on start |
+| 🔌 | **API** | Premium Unlimited users get a personal key to check mails from their own scripts, counted separately |
+| ⚡ | **Fast buttons** | Taps are acknowledged at once, one worker per user, reused connections |
 | 📊 | **Check reports** | Last hour, today, all time, plus a list of recently found free names |
 | 🛡 | **Safe input** | Every address is validated strictly before it touches the mail server |
 
@@ -130,7 +134,7 @@ flowchart TD
 
 ## 🔒 Force join, referrals and banned users
 
-Every user must be in all required chats before the bot responds to them. Admins skip the check.
+Every user must be in all required chats before the bot does **anything** for them: no menus, no checks, no buttons, no commands. Membership is checked **live on every action** with nothing cached, so someone who leaves a chat is locked out on their very next tap. Admins skip the check.
 
 | Required to use the bot | Type |
 |---|---|
@@ -144,6 +148,7 @@ flowchart TD
     S --> G{Status in the<br/>3 required chats?}
     G -- "not joined" --> J[🔒 Join screen<br/>buttons to each chat + Verify]
     J -->|taps Verify| G
+    G -- "cannot verify<br/>(bot not admin there)" --> J
     G -- "banned in a chat" --> B[✅ Let in anyway<br/>admin gets Unban / Ignore]
     G -- "joined all" --> P[🎉 Referrer gets +40 bonus checks<br/>paid once, only now]
     P --> M[🏠 Main menu unlocked]
@@ -156,7 +161,7 @@ flowchart TD
 
 ### Users banned from a required chat
 
-A banned user can't join that chat, so they are **let in anyway**. The admins get a message:
+A banned user can't join that chat, so they are **let in completely**, even if they haven't joined the other required chats. The admins get a message:
 
 > 🚫 **Banned from a required chat**: user, chat, and two buttons: **Unban** / **Ignore**
 
@@ -171,7 +176,9 @@ Each user and chat pair is reported once. If the user is banned again after an u
 
 Join-and-earn tasks are made by you inside the bot, so the bot does not need to be in those chats: **Admin Panel → Tasks → Add Task** (title, description with the link, reward). Users send a screenshot, and you approve or reject it.
 
-> ⚠️ **The bot must be an admin in the 3 required chats.** Telegram only tells a bot who has joined if it is an admin there. If the bot can't check a chat, users are not locked out, and the owner gets a warning naming the chat. To unban users, the bot also needs the "ban users" right in those chats.
+> ⚠️ **The bot must be an admin in the 3 required chats.** Telegram only tells a bot who has joined if it is an admin there. If the bot can't verify a chat, **users are blocked** (nobody gets in unverified), and the owner gets a warning naming the chat, repeated at most every 30 minutes. To unban users, the bot also needs the "ban users" right in those chats.
+>
+> Send **`/fscheck`** (or Admin Panel → **Force Join Check**) to see, per chat, whether the bot is an admin and can see members. The bot also runs this check when it starts and messages the owner if anything is wrong.
 
 To change the required chats, edit the `FORCE_SUB` list near the top of `bot.py`.
 
@@ -225,6 +232,99 @@ flowchart TD
 | 👑 Premium Unlimited | ∞ | 7 days | ₹49 |
 
 > Daily limits reset at midnight **IST**. Bonus checks (codes, referrals, tasks) are used **after** the daily allowance runs out. Results marked *Unknown* are never charged.
+
+---
+
+## 🔌 API for Premium Unlimited
+
+Users on **Premium Unlimited** (and admins) can open **API Access** in the bot (or send `/api`), create a personal key, and check mails from any script. API checks are **counted separately**: they never use the daily limit or bonus checks, and the admin report shows them in their own block.
+
+```mermaid
+sequenceDiagram
+    participant S as Your script
+    participant B as Bot on Render (/api/v1)
+    participant C as Checker on VPS
+    S->>B: POST /api/v1/check + X-API-Key
+    B->>B: key valid, plan still Unlimited, not banned, rate ok
+    B->>C: check each address
+    C-->>B: taken / not_taken / unknown
+    B-->>S: JSON results + summary
+    B->>B: save to API usage (not bot usage)
+```
+
+**Endpoints** (base = your bot's public address, `PUBLIC_URL`):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/check` | Body `{"email": "john"}` or `{"emails": ["john", "jane@telegmail.com"]}` |
+| `GET` | `/api/v1/check?email=john` or `?emails=a,b` | Same, for quick tests |
+| `GET` | `/api/v1/me` | Plan, key prefix, today and total API usage, limits |
+| `GET` | `/api/v1/health` | Is the API up (no key needed) |
+
+Send the key in the header `X-API-Key: ek_...` (or `Authorization: Bearer ek_...`). It is never accepted in the URL, so it does not end up in logs. A name without `@` means `@hi2.in`.
+
+```bash
+curl -X POST https://YOUR-BOT.onrender.com/api/v1/check \
+  -H "X-API-Key: ek_yourkey" -H "Content-Type: application/json" \
+  -d '{"emails": ["john", "jane@telegmail.com"]}'
+```
+
+```json
+{"ok": true, "count": 2,
+ "results": [{"email": "john@hi2.in", "status": "available"},
+             {"email": "jane@telegmail.com", "status": "taken"}],
+ "summary": {"taken": 1, "available": 1, "unknown": 0, "invalid": 0}}
+```
+
+`status` is `available`, `taken`, `unknown` (the mail server gave no clear answer) or `invalid`. Unknown answers are not counted as checks.
+
+**Python client:** [`api_client.py`](api_client.py) needs only the standard library.
+
+```bash
+export EREBUS_API_URL="https://YOUR-BOT.onrender.com"
+export EREBUS_API_KEY="ek_yourkey"
+python api_client.py john jane            # a few names
+python api_client.py -f names.txt -o out.csv   # a file, saved as CSV
+python api_client.py --me                 # usage
+```
+
+```python
+import api_client
+print(api_client.check_one("john"))                     # 'available' / 'taken' / 'unknown'
+for email, status in api_client.check_many(["a", "b"]): print(email, status)
+```
+
+**Errors** (always `{"ok": false, "error": "...", "message": "..."}`):
+
+| Code | `error` | Meaning |
+|:---:|---|---|
+| 400 | `no_email`, `too_many`, `bad_json`, `bad_body` | Bad request (max 50 mails per request, body up to 64 KB) |
+| 401 | `invalid_api_key` | Missing, wrong or revoked key |
+| 403 | `premium_required` / `account_disabled` | Plan expired or user banned: the key stops working at once |
+| 429 | `rate_limited` | Too fast. Wait `retry_after` seconds (the client does this for you) |
+| 503 | `busy` | Server is full, retry shortly |
+
+**Safety:** keys are stored only as SHA-256 hashes and shown once. Creating a new key replaces the old one. **Revoke** stops a leaked key immediately. Plan and ban are checked on every request.
+
+---
+
+## 💾 Backups and auto-restore
+
+```mermaid
+flowchart LR
+    A[Every 30 min / /backup] --> B[Send DB file to log channel]
+    B --> C[Pin the new file]
+    C --> D[Unpin the old one, never delete]
+    E[Bot starts] --> F{Pinned backup found?}
+    F -->|yes and local data is older| G[Restore it automatically]
+    F -->|no or local data newer| H[Keep local DB]
+    F -->|download failed| I[Alert owner, stop pinning empty backups]
+```
+
+- The bot must be **admin in the log channel** with the **Pin messages** right.
+- On start the bot reads the pinned backup and restores it. If the local database is already newer, it is kept. If the restore fails, the owner is told and empty backups are **not pinned**, so a good backup is never replaced by an empty one.
+- First start: pin the latest backup file by hand once. After that the bot keeps the pin moving.
+- Set `AUTO_RESTORE=0` to turn the automatic restore off.
 
 ---
 
@@ -299,6 +399,7 @@ Open it with `/admin` or the **Admin Panel** button. Admins are the `OWNER_ID` p
 | 🎟 Tokens | Create and delete redeem codes |
 | 📝 Tasks | Create tasks and approve proofs |
 | 💬 Group Replies | Switch groups on or off, add and remove trigger words |
+| 🔒 Force Join Check | Tests that the bot can see members in each required chat |
 
 ### Admin commands
 
@@ -314,6 +415,7 @@ Open it with `/admin` or the **Admin Panel** button. Admins are the `OWNER_ID` p
 /tokens   /deltoken CODE                 list / delete codes
 /tasks    /users   /stats   /admin
 /words   /addword word, word   /delword word   /groupreply on|off
+/fscheck                                 test the force-join chats
 (in a group)  /stopreply   /startreply
 /backup   /restore   /smtp               backups, checker health
 ```
@@ -370,6 +472,7 @@ Also stored: `broadcasts`, `tokens`, `token_uses`, `tasks`, `task_subs`, `usage_
 
 ```text
 .
+├── api_client.py      # small Python client for the API (Premium Unlimited users)
 ├── bot.py             # Telegram bot: menus, limits, payments, admin, backups
 ├── engine.py          # Availability engine (SMTP probe or remote checker call)
 ├── checker_api.py     # Tiny HTTP service for the VPS (port 25 side)
@@ -450,6 +553,13 @@ Set these as environment variables (Render → Environment). Never commit them.
 | `FREE_DAILY` | | Free checks per day (default 40) |
 | `BULK_MAX` | | Addresses per bulk batch (default 500) |
 | `REF_BONUS` | | Bonus checks per referral (default 40) |
+| `PUBLIC_URL` | | Public address of the bot (defaults to Render's own) used in API screens |
+| `API_RATE` | | API emails per second per key (default 5) |
+| `API_BURST`, `API_BATCH_MAX` | | Short burst allowance (25) and mails per request (50) |
+| `API_WORKERS`, `API_MAX_INFLIGHT` | | Parallel API checks (8) and requests accepted at once (24) |
+| `AUTO_RESTORE` | | `0` turns the restore-from-pinned-backup on start off (default on) |
+| `FS_CACHE_TTL` | | Seconds a join check is remembered (default 30). Leaving or being banned is picked up instantly from Telegram events. `0` checks live on every tap |
+| `LANES` | | Parallel workers for updates (default 16) |
 | `BOT_TITLE`, `CREDIT`, `SUPPORT_HANDLE`, `CHANNEL_URL`, `CHANNEL_HANDLE` | | Branding and links |
 
 \* Required when the bot runs on Render. Leave empty only if the bot runs on the same VPS as the checker.
@@ -466,7 +576,7 @@ Set these as environment variables (Render → Environment). Never commit them.
 | `ValueError: server_hostname cannot be an empty string` | Old `engine.py` | Update `engine.py` on the VPS and restart the checker |
 | Results always `unknown` | Checker not running, or still on the old engine | `curl` the `/check` endpoint on the VPS (see below), restart if needed |
 | Users and payments vanish after a deploy | Render free disk is wiped on restart | Use a persistent disk, or `/restore` the latest backup |
-| You get a "Force-join problem" message | Bot is not an admin in that chat, or the username is wrong | Make the bot admin there and check the spelling in `FORCE_SUB` |
+| Everyone is stuck on the join screen with a ⚠️ next to a chat, or you get a "Force-join problem" message | Bot is not an admin in that chat, or the username is wrong | Run `/fscheck`, make the bot admin there, and check the spelling in `FORCE_SUB` |
 | Bot never reacts to keywords in a group | Group Privacy is still on in BotFather | Turn it off, then remove and re-add the bot to the group |
 | Unban button says "Telegram refused" | Bot lacks the "ban users" right in that chat | Give the bot that admin right |
 | `getUpdates failed ... 409` | Two copies of the bot share one token | Stop the other instance |
